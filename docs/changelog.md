@@ -17,6 +17,8 @@ VSX (it downloads the 0.2.0-beta.2 runtime).
 - A file the parser could not read (usually incomplete or invalid syntax, such as a half-typed YAML
   list) is recorded as unreviewed with the kind `parse_error` and the parser's message, instead of
   `no_parser` (core #314).
+- A title that starts with a work-in-progress marker (`wip settings`, `WIP: settings`, `[wip] …`,
+  `tmp …`) is treated as vague: the release note describes the semantic facts or the changed files.
 - Without a model, release notes now read as release notes. Each item's summary is a sentence
   written from its title and its semantic evidence ("Updated app helpers. Removed `gone` (possible
   breaking change); added optional parameters to `greet`; added `fresh`.") instead of the
