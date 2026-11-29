@@ -32,10 +32,12 @@ from the pipeline. Parameter names also accept camelCase (`includeConfidence`).
 |---|---|---|
 | `health` | | status, version, runtime |
 | `info` | | version, diff engine status, state path, schema version, tracked items, targets |
-| `draft.get` | `request: {base, head?, version?, include_confidence?, include_provenance?, model_provider?}` | the [draft document](output-formats.md#draft-documents) |
+| `draft.get` | `request: {base, head?, version?, include_confidence?, include_provenance?, model_provider?}`, `stats?` | the [draft document](output-formats.md#draft-documents), with [stats](output-formats.md#draft-stats) when `stats` is true |
 | `draft.preview` | as `draft.get` | the rendered GitHub release notes (a string) |
 | `draft.apply` | as `draft.get`, plus `target?` (any configured target, default `changelog`) and `file?` | what was written |
 | `draft.review` | as `draft.get`, plus `item_id`, `status?`, `summary?`, `reviewer?`, `summary_provenance?` | the updated item |
+| `fragment.list` | | the [release-note fragments](../guide/changelog.md#fragments) |
+| `fragment.new` | `text`, `section?`, `pr?`, `commit?`, `breaking?`, `append?`, `name?` | the fragment written |
 | `feedback.record` | `event`, `item_id`, `metadata?` | the recorded event |
 | `state.show` | | the state |
 | `state.clear_working` | | what was removed |

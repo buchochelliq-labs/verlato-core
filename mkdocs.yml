@@ -58,6 +58,7 @@ nav:
       - guide/index.md
       - Concepts: guide/concepts.md
       - The command line: guide/cli.md
+      - Changelog sections and fragments: guide/changelog.md
       - The VS Code extension: guide/vscode.md
       - Models and providers: guide/models.md
       - Privacy modes: guide/privacy.md

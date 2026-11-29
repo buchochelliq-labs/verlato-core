@@ -3,6 +3,32 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
+## Unreleased
+
+### Added
+- Configurable changelog sections (`changelog.sections` in `verlato.json`): titles, order, and
+  aliases that merge change kinds into one section; `changelog.hide` leaves sections out of the
+  rendered notes. Breaking changes are listed first unless placed explicitly and can never be
+  hidden. Unconfigured output is unchanged.
+- `draft apply` keeps the section headings an existing changelog already uses ("### 🚀 Features",
+  "#### Bug Fixes") for the matching sections of a new entry, unless a title is configured.
+- Release-note fragments: Markdown files in `changelog.d/` (`changelog.fragments.directory`) that
+  replace or extend the summary of the PR or commit they name, set its section, or add a
+  standalone entry. Towncrier-style names (`12.fixed.md`) work without front matter. `draft
+  apply` to a changelog deletes, archives or keeps the fragments it used
+  (`changelog.fragments.on_apply`). New `verlato fragment new` / `fragment list` commands and
+  `fragment.new` / `fragment.list` service methods; `draft json` shows each item's `fragments`.
+- `conventional_commits`: `infer` (default), `bucket` (changes without a Conventional Commit or a
+  kind label go under Other) or `require` (they are flagged, and `draft apply` refuses until each
+  is reviewed, hidden or described by a fragment).
+- `draft json --stats` (and `"stats": true` for `draft.get`): counts by section, SemVer impact and
+  suggested bump, pull requests, fragments, hidden items, summary provenance, and the changes
+  `conventional_commits` flagged.
+
+### Fixed
+- Inserting a new entry into an existing changelog no longer drops the file's final newline: the
+  rest of the file is kept byte for byte.
+
 ## 0.2.0-beta.2 (2026-11-29)
 
 The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases

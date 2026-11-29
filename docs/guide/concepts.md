@@ -42,10 +42,12 @@ commits ──► changesets ──► change items ──► draft ──► CH
     - a **confidence** between 0 and 1;
     - its **evidence**: labels, files, commit signals, and the semantic review.
 
-    Signals are weighed in this order: authored Conventional Commits and PR labels first, then
-    the semantic review, then changed-file statuses and paths. A model, if one is configured,
-    can improve the summary and help with low-confidence classifications, but never decides
-    on its own.
+    Signals are weighed in this order: release-note fragments, authored Conventional Commits,
+    PR labels, the semantic review, then changed-file statuses and paths. A model, if one is
+    configured, can improve the summary and help with low-confidence classifications, but
+    never decides on its own. Sections, their titles and order, fragments and what happens to
+    commits without a Conventional Commit message are configurable: see
+    [Changelog sections and fragments](changelog.md).
 4. **Draft.** The items for a range form a **draft**: sections of items, plus the rendered
    Markdown for a changelog and for GitHub release notes.
 5. **Review and apply.** You accept, edit or hide items, then write the draft into a target

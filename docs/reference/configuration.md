@@ -79,6 +79,38 @@ both. A complete example is [`verlato.sample.json`](https://github.com/buchochel
 | `suggestion_cache_path` | `.verlato_suggestion_cache.json` | the suggestion cache |
 | `suggestion_cache_ttl_days` | 30 | days before cached suggestions expire |
 
+## changelog
+
+Section taxonomy, hidden sections and release-note fragments. Unconfigured, every change kind
+is its own Keep a Changelog section; see [Changelog sections and fragments](../guide/changelog.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `changelog.sections` | built-in | a list of section ids, or objects `{"id", "title"?, "aliases"?}`; listed sections come first, in this order; `aliases` are other change kinds (or synonyms such as `feat`) listed in the section |
+| `changelog.hide` | `[]` | section ids left out of the rendered notes; a section holding breaking changes can't be hidden |
+| `changelog.fragments.directory` | `changelog.d` | where release-note fragments live, relative to the repository root |
+| `changelog.fragments.on_apply` | `delete` | what `draft apply` to a `changelog` target does with the fragments it used: `delete`, `archive` (to `<directory>/archive/<version>/`) or `keep` |
+
+```json
+{
+  "changelog": {
+    "sections": [
+      {"id": "features", "title": "✨ Features", "aliases": ["added"]},
+      {"id": "fixed", "title": "🐛 Bug Fixes"}
+    ],
+    "hide": ["tests"],
+    "fragments": {"directory": ".changes", "on_apply": "archive"}
+  }
+}
+```
+
+## conventional_commits
+
+What happens to a change with neither a Conventional Commit message nor a PR label that names
+its kind: `infer` (default) classifies it from the diff, `bucket` lists it under Other,
+`require` flags it and makes `draft apply` refuse until it is reviewed, hidden or described by
+a fragment. See [Histories without Conventional Commits](../guide/changelog.md#histories-without-conventional-commits).
+
 ## targets
 
 Release-note files that `draft apply` can write. Each target has a `path` (relative to the
