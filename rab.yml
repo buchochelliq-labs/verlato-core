@@ -18,7 +18,7 @@ packages:
   - name: verlato-native
     registry: github
     manifest: crates/verlato/Cargo.toml
-    version: "0.2.0-beta.1"
+    version: "0.2.0-beta.2"
     tag: "v{version}"
     paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/**", "README.md", "LICENSE", "NOTICE"]
     checksums: SHA256SUMS
@@ -54,7 +54,7 @@ packages:
   - name: verlato-core
     registry: pypi
     manifest: pyproject.toml
-    version: "0.2.0b1"
+    version: "0.2.0b2"
     paths: ["pyproject.toml", "python/**", "crates/**", "Cargo.toml", "Cargo.lock", "scripts/**", "README.md",
             "LICENSE", "NOTICE"]
     artifacts:
@@ -77,7 +77,7 @@ packages:
   - name: buchochelliq-labs.verlato-vscode
     registry: vscode
     manifest: vscode-extension/package.json
-    version: "0.2.0"
+    version: "0.2.1"
     open-vsx: true
     paths: ["vscode-extension/**"]
     artifacts:

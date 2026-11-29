@@ -3,9 +3,22 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
-## Unreleased
+## 0.2.0-beta.2 (2026-11-29)
+
+The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.2`, and the VS Code extension 0.2.1 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.2 runtime).
 
 ### Changed
+- IntentumDiff 0.0.3b2 (core `97bb60cf`, parser bundle from `intentumdiff-python` 0.0.3b2). Swapped
+  references and retitled sections are reported as changes, not renames (core #316, #166); repeated
+  Terraform blocks pair in order, so editing one of two `provider` blocks no longer reports changes in
+  the other; CMake, JSON and LaTeX parser fixes.
+- A file the parser could not read (usually incomplete or invalid syntax, such as a half-typed YAML
+  list) is recorded as unreviewed with the kind `parse_error` and the parser's message, instead of
+  `no_parser` (core #314).
+- A title that starts with a work-in-progress marker (`wip settings`, `WIP: settings`, `[wip] …`,
+  `tmp …`) is treated as vague: the release note describes the semantic facts or the changed files.
 - Without a model, release notes now read as release notes. Each item's summary is a sentence
   written from its title and its semantic evidence ("Updated app helpers. Removed `gone` (possible
   breaking change); added optional parameters to `greet`; added `fresh`.") instead of the

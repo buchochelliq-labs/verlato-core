@@ -18,7 +18,7 @@ use crate::semantic::{
 use crate::semantic::{digest_file_diff, truncate_chars};
 
 /// The engine revision this build links (pinned in Cargo.toml).
-pub const ENGINE_REVISION: &str = "1c4bdbc5dfbe6e738b3d70d8964e7f148d711821";
+pub const ENGINE_REVISION: &str = "97bb60cf98e4155c2a7e5fec6404432a89c4aede";
 
 pub fn engine_version() -> String {
     format!("intentumdiff-core@{}", &ENGINE_REVISION[..12])
@@ -547,14 +547,24 @@ impl Engine {
     }
 }
 
+/// The prefix IntentumDiff gives a parser component's in-band error (`plugin returned error
+/// (new): Empty semantic tree`). The C ABI types it as `plugin_parse_error` (core #314); the Rust
+/// API returns it as `ReviewError::Unsupported` with this text.
+#[cfg(feature = "intentumdiff")]
+const PLUGIN_PARSE_ERROR: &str = "plugin returned error (";
+
 /// How an engine error is recorded for an unreviewed file: a file over the engine's size
-/// limits is `too_large` (raise `semantic_max_nodes`), not a missing parser.
+/// limits is `too_large` (raise `semantic_max_nodes`); a file the parser could not read (usually
+/// incomplete or invalid syntax) is `parse_error`; neither is a missing parser.
 #[cfg(feature = "intentumdiff")]
 fn unreviewed_kind(error: &intentumdiff_rust_core::api::ReviewError) -> &'static str {
     use intentumdiff_rust_core::api::ReviewError;
     let text = error.to_string();
     if text.contains("too large") || text.contains("limit is") {
         return "too_large";
+    }
+    if text.contains(PLUGIN_PARSE_ERROR) {
+        return "parse_error";
     }
     match error {
         ReviewError::Unsupported(_) => "no_parser",
@@ -602,4 +612,36 @@ pub fn engine_info(
         "semantic_cache_path": std::env::var("VERLATO_SEMANTIC_CACHE_PATH").unwrap_or_else(|_| cache_path.to_owned()),
         "semantic_cross_file": options.cross_file,
     })
+}
+
+#[cfg(all(test, feature = "intentumdiff"))]
+mod tests {
+    use super::unreviewed_kind;
+    use intentumdiff_rust_core::api::ReviewError;
+
+    #[test]
+    fn unreviewed_kinds_name_the_cause() {
+        let unsupported = |reason: &str| ReviewError::Unsupported(reason.to_owned());
+        // A parser's in-band error (core #314): the parser exists but could not read a side.
+        assert_eq!(
+            unreviewed_kind(&unsupported(
+                "cfg/settings.yaml: plugin returned error (new): Empty semantic tree"
+            )),
+            "parse_error"
+        );
+        assert_eq!(
+            unreviewed_kind(&unsupported("no parser registered for .xyz")),
+            "no_parser"
+        );
+        assert_eq!(
+            unreviewed_kind(&ReviewError::Engine(
+                "tree too large: old=210000, new=210001".into()
+            )),
+            "too_large"
+        );
+        assert_eq!(
+            unreviewed_kind(&ReviewError::Engine("boom".into())),
+            "pipeline_error"
+        );
+    }
 }

@@ -19,6 +19,9 @@ For each commit, Verlato keeps a **digest**:
 - **guardrail violations**: changes to protected settings declared in the repository's
   `intentumdiff.yaml`;
 - **unreviewed files**, with the engine's reason (they are reported, never silently dropped).
+  Each has a kind: `no_parser`, `parse_error` (the parser could not read a side, usually
+  incomplete or invalid syntax), `too_large`, `incomplete`, `pipeline_error` or `root-commit`; see
+  [Troubleshooting](../guide/troubleshooting.md#a-file-is-not-semantically-reviewed).
 
 Only structure and definition names are kept: no source bodies, literal values or
 IntentumDiff's raw change descriptions. Digests are cached per commit in

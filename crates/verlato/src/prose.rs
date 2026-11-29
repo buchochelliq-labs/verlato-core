@@ -219,7 +219,7 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
         None => (title.clone(), None, false),
     };
     let breaking = explicit_breaking || input.kind == "breaking";
-    let vague = is_vague(&description) || merge_title().is_match(&title);
+    let vague = is_vague(&description) || is_vague(&title) || merge_title().is_match(&title);
 
     let facts = Facts::from(
         input.semantic,
@@ -290,7 +290,17 @@ fn is_vague(description: &str) -> bool {
         .trim()
         .trim_end_matches(['.', '!'])
         .to_lowercase();
-    normal.is_empty() || VAGUE_TITLES.contains(&normal.as_str())
+    if normal.is_empty() || VAGUE_TITLES.contains(&normal.as_str()) {
+        return true;
+    }
+    // A work-in-progress marker says the title isn't a description yet ("wip settings",
+    // "WIP: settings", "[wip] settings", "tmp fix").
+    let first = normal
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .find(|word| !word.is_empty())
+        .unwrap_or_default()
+        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')'));
+    matches!(first, "wip" | "tmp" | "temp")
 }
 
 /// The description as a past-tense clause: "add export endpoint" → "Added export endpoint".
@@ -725,6 +735,15 @@ mod tests {
             release_note(&input),
             "Added `docs/a.md`; updated `src/app.py`; removed `old.txt`."
         );
+        // A title that starts with a work-in-progress marker is vague too.
+        for title in ["wip settings", "WIP: settings", "[wip] settings", "tmp fix"] {
+            let input = ProseInput { title, ..input };
+            assert_eq!(
+                release_note(&input),
+                "Added `docs/a.md`; updated `src/app.py`; removed `old.txt`.",
+                "{title}"
+            );
+        }
         // An informative title is used as written, without the file list.
         let input = ProseInput {
             title: "Refresh the landing page",

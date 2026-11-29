@@ -168,10 +168,10 @@ scripts/fetch_intentumdiff_parsers.sh python/verlato/wasm   # for the Python pac
 ```
 
 The script is the bundle's single pinned source. It extracts the components from the
-checksum-pinned `intentumdiff-python` 0.0.3b1 wheel on PyPI (the components are platform
+checksum-pinned `intentumdiff-python` 0.0.3b2 wheel on PyPI (the components are platform
 independent), checks that every component the manifest names is present, and checks each
-against a SHA-256 recorded in the manifest when there is one (0.0.3b1's manifest records none).
-The wheel is built from `intentumdiff-core` `1c4bdbc5`, the revision `Cargo.toml` pins.
+against a SHA-256 recorded in the manifest when there is one (0.0.3b2's manifest records none).
+The wheel is built from `intentumdiff-core` `97bb60cf`, the revision `Cargo.toml` pins.
 **The pin must move together with the `intentumdiff-core` revision in `Cargo.toml`**: the
 parsers are built for that engine. When IntentumDiff publishes native releases with a standalone
 parser bundle, the script should switch to that artifact.
@@ -209,7 +209,9 @@ subsections behind) was fixed in both implementations.
 
 Engine gaps found while building on IntentumDiff. IntentumDiff 0.0.3 (core `1c4bdbc5`) fixed all
 of them, and Verlato dropped the workarounds it carried. Both runtimes were changed the same
-way before the goldens were re-recorded.
+way before the goldens were re-recorded. Verlato 0.2.0-beta.2 moved to 0.0.3b2 (core `97bb60cf`),
+which adds no fix for the issues below; its typed parser errors (core #314) are recorded as the
+unreviewed kind `parse_error`.
 
 | Issue | Gap | Status in Verlato |
 |---|---|---|

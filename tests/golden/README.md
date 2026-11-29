@@ -26,6 +26,10 @@ Python implementation was removed.
   changes made behavioural, incomplete reviews recorded as unreviewed and size limits as
   `too_large`. Python and Rust agreed on every scenario while recording. The git-engine
   scenarios keep their 0.0.2b2-era recordings, since that engine doesn't involve IntentumDiff.
+- **IntentumDiff 0.0.3b2:** moving to intentumdiff-python 0.0.3b2 (core `97bb60cf`) for Verlato
+  0.2.0-beta.2 changed none of the recorded answers: every scenario replays unchanged, so nothing
+  was recorded again. Its fixes (#316, #166, Terraform repeated blocks, #314's parser errors) are
+  covered by tests with expected values in `tests/test_semantic_engine.py`.
   Those Python changes are kept as `intentumdiff-0.0.3.patch` next to this file.
 - **Not replayed:** the Python MCP server's stderr is recorded but never compared. Its rich
   traceback box, which wraps paths so they can't be replaced by placeholders, is omitted.
