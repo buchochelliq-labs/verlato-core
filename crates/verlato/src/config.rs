@@ -31,6 +31,10 @@ pub struct Config {
     pub feedback_include_text: bool,
     /// How a model-free summary is written (`summary_style`): `prose` (default) or `evidence`.
     pub summary_style: crate::prose::SummaryStyle,
+    /// Section taxonomy, hidden sections and fragments (`changelog`).
+    pub changelog: crate::changelog::ChangelogConfig,
+    /// How changes without a Conventional Commit are treated (`conventional_commits`).
+    pub conventional_commits: crate::changelog::ConventionalMode,
     pub targets: IndexMap<String, OutputTarget>,
     pub raw: Value,
 }
@@ -64,6 +68,8 @@ impl Default for Config {
             max_items_per_scan: 25,
             feedback_include_text: false,
             summary_style: crate::prose::SummaryStyle::Prose,
+            changelog: crate::changelog::ChangelogConfig::default(),
+            conventional_commits: crate::changelog::ConventionalMode::Infer,
             targets,
             raw: Value::Null,
         }
@@ -119,6 +125,19 @@ pub fn load(cwd: &Path) -> Result<Config> {
                 path.display()
             )
         })?;
+    }
+    config.changelog = crate::changelog::ChangelogConfig::from_raw(raw.get("changelog"))
+        .with_context(|| format!("Invalid config in {}", path.display()))?;
+    if let Some(v) = raw.get("conventional_commits") {
+        config.conventional_commits = v
+            .as_str()
+            .and_then(crate::changelog::ConventionalMode::parse)
+            .with_context(|| {
+                format!(
+                    "Invalid conventional_commits {v} in {}: expected \"infer\", \"bucket\" or \"require\"",
+                    path.display()
+                )
+            })?;
     }
     if let Some(v) = raw.get("feedback_include_text").and_then(Value::as_bool) {
         config.feedback_include_text = v;

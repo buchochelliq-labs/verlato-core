@@ -8,10 +8,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::Path;
 
+use crate::changelog::ChangelogConfig;
 use crate::config::{resolve_target_path, Config, OutputTarget};
 use crate::git::{inside_git_worktree, normalize_remote_url, Git};
 use crate::models::ChangeItem;
-use crate::vocab::{changelog_section_title, normalize_change_kind, ordered_change_kinds};
+use crate::vocab::normalize_change_kind;
 
 pub fn today() -> String {
     chrono::Local::now()
@@ -28,21 +29,26 @@ fn item_kind(item: &ChangeItem) -> String {
 
 fn render_sections(
     items: &[ChangeItem],
+    changelog: &ChangelogConfig,
     style: SummaryStyle,
     include_summary: bool,
     include_confidence: bool,
     include_provenance: bool,
 ) -> Vec<String> {
-    let mut by_kind: IndexMap<String, Vec<&ChangeItem>> = IndexMap::new();
+    let mut by_section: IndexMap<String, Vec<&ChangeItem>> = IndexMap::new();
     for item in items {
-        by_kind.entry(item_kind(item)).or_default().push(item);
+        let section = changelog.section_for(&item_kind(item));
+        if changelog.is_hidden(&section) {
+            continue;
+        }
+        by_section.entry(section).or_default().push(item);
     }
     let mut lines = Vec::new();
-    for key in ordered_change_kinds(by_kind.keys().map(String::as_str)) {
-        let Some(section) = by_kind.get(&key).filter(|s| !s.is_empty()) else {
+    for key in changelog.order(by_section.keys().map(String::as_str)) {
+        let Some(section) = by_section.get(&key).filter(|s| !s.is_empty()) else {
             continue;
         };
-        lines.push(format!("### {}", changelog_section_title(&key)));
+        lines.push(format!("### {}", changelog.title(&key)));
         for item in section {
             let source = item
                 .source
@@ -105,6 +111,7 @@ fn finish(header: String, body: Vec<String>) -> String {
 
 pub fn render_github_release(
     items: &[ChangeItem],
+    changelog: &ChangelogConfig,
     style: SummaryStyle,
     version: &str,
     confidence: bool,
@@ -112,12 +119,13 @@ pub fn render_github_release(
 ) -> String {
     finish(
         format!("## {version} - {}", today()),
-        render_sections(items, style, false, confidence, provenance),
+        render_sections(items, changelog, style, false, confidence, provenance),
     )
 }
 
 pub fn render_changelog_entry(
     items: &[ChangeItem],
+    changelog: &ChangelogConfig,
     style: SummaryStyle,
     version: &str,
     confidence: bool,
@@ -125,7 +133,7 @@ pub fn render_changelog_entry(
 ) -> String {
     finish(
         format!("### {version} ({})", today()),
-        render_sections(items, style, true, confidence, provenance),
+        render_sections(items, changelog, style, true, confidence, provenance),
     )
 }
 
@@ -166,6 +174,9 @@ pub struct DraftItem {
     pub hidden: bool,
     pub semantic: Option<Value>,
     pub diff_engine: String,
+    /// The release-note fragments that wrote or extended this item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,6 +184,9 @@ pub struct DraftSection {
     pub kind: String,
     pub title: String,
     pub items: Vec<DraftItem>,
+    /// Left out of the rendered notes (`changelog.hide`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,6 +200,12 @@ pub struct DraftDocument {
     pub sections: Vec<DraftSection>,
     pub rendered: IndexMap<String, String>,
     pub item_count: usize,
+    /// The release-note fragments this draft used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<String>,
+    /// Counts by section, SemVer impact and summary provenance (`--stats`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +215,9 @@ pub struct ApplyResult {
     pub format: String,
     pub action: String,
     pub bytes_written: usize,
+    /// The fragments deleted or archived after writing (`changelog.fragments.on_apply`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fragments: Option<Value>,
 }
 
 fn with_review_content(item: &ChangeItem) -> ChangeItem {
@@ -236,6 +259,7 @@ pub fn build_document(
         "github-release".to_owned(),
         render_github_release(
             &render_items,
+            &config.changelog,
             config.summary_style(),
             version,
             include_confidence,
@@ -246,6 +270,7 @@ pub fn build_document(
         "changelog".to_owned(),
         render_changelog_entry(
             &render_items,
+            &config.changelog,
             config.summary_style(),
             version,
             include_confidence,
@@ -259,9 +284,19 @@ pub fn build_document(
         base_ref: base_ref.into(),
         head_ref: head_ref.into(),
         targets,
-        sections: build_sections(items),
+        sections: build_sections(items, &config.changelog),
         rendered,
         item_count: items.len(),
+        fragments: {
+            let mut paths: Vec<String> = items
+                .iter()
+                .flat_map(|i| crate::fragments::paths_of(&i.evidence.commit_signals))
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        },
+        stats: None,
     }
 }
 
@@ -272,17 +307,18 @@ fn repository_url(cwd: &Path) -> Option<String> {
     normalize_remote_url(&Git::new(cwd).remote_origin_url()?)
 }
 
-fn build_sections(items: &[ChangeItem]) -> Vec<DraftSection> {
+fn build_sections(items: &[ChangeItem], changelog: &ChangelogConfig) -> Vec<DraftSection> {
     let mut grouped: IndexMap<String, Vec<DraftItem>> = IndexMap::new();
     for item in items {
         let kind = item_kind(item);
+        let section = changelog.section_for(&kind);
         let semantic = item
             .evidence
             .diff_summary
             .get("semantic")
             .filter(|v| v.is_object())
             .cloned();
-        grouped.entry(kind.clone()).or_default().push(DraftItem {
+        grouped.entry(section).or_default().push(DraftItem {
             id: item.id.clone(),
             title: item.content.title.clone(),
             summary: item
@@ -329,13 +365,16 @@ fn build_sections(items: &[ChangeItem]) -> Vec<DraftSection> {
                 "git".into()
             },
             semantic,
+            fragments: crate::fragments::paths_of(&item.evidence.commit_signals),
         });
     }
-    ordered_change_kinds(grouped.keys().map(String::as_str))
+    changelog
+        .order(grouped.keys().map(String::as_str))
         .into_iter()
         .filter_map(|key| {
             grouped.get(&key).map(|items| DraftSection {
-                title: changelog_section_title(&key),
+                title: changelog.title(&key),
+                hidden: changelog.is_hidden(&key),
                 kind: key.clone(),
                 items: items.clone(),
             })
@@ -388,6 +427,10 @@ fn summary_source(item: &ChangeItem, has_semantic: bool) -> String {
             }
         };
     }
+    let fragments = crate::fragments::paths_of(&item.evidence.commit_signals);
+    if !fragments.is_empty() {
+        return format!("Release-note fragment ({})", fragments.join(", "));
+    }
     if let Some(model) = provider {
         return format!("LLM summary generated from diff evidence ({model})");
     }
@@ -399,6 +442,21 @@ fn summary_source(item: &ChangeItem, has_semantic: bool) -> String {
 
 fn classification_source(item: &ChangeItem) -> String {
     let signals = &item.evidence.commit_signals;
+    if signals
+        .iter()
+        .any(|s| s == crate::changelog::UNCONVENTIONAL_SIGNAL)
+    {
+        return "No Conventional Commit: classified from changed-file evidence (conventional_commits)".into();
+    }
+    if signals
+        .iter()
+        .any(|s| s.starts_with(crate::fragments::FRAGMENT_SIGNAL))
+        && !signals
+            .iter()
+            .any(|s| s == "diff-fallback" || s.starts_with("conventional:"))
+    {
+        return "Release-note fragment".into();
+    }
     if let Some(model) = signal_suffix(item, "provider-classification:") {
         return format!("LLM classification assist ({model})");
     }
@@ -489,7 +547,8 @@ pub fn apply_document(
         .ok_or_else(|| anyhow!("Unsupported draft target format: {}", target.format))?;
     let (updated, action) = if target.format == "changelog" {
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        apply_changelog(&existing, rendered, &document.version)
+        let rendered = match_existing_headings(&existing, rendered, document, &config.changelog);
+        apply_changelog(&existing, &rendered, &document.version)
     } else {
         (rendered.clone(), "replace".to_owned())
     };
@@ -500,6 +559,120 @@ pub fn apply_document(
         format: target.format,
         action,
         bytes_written: updated.len(),
+        fragments: None,
+    })
+}
+
+/// Use the section headings an existing changelog already has ("### Features", "#### 🐛 Bug
+/// Fixes") for the matching sections of a new entry, unless `changelog.sections` titles them.
+pub fn match_existing_headings(
+    existing: &str,
+    rendered: &str,
+    document: &DraftDocument,
+    changelog: &ChangelogConfig,
+) -> String {
+    let headings = crate::changelog::existing_headings(existing);
+    if headings.is_empty() {
+        return rendered.to_owned();
+    }
+    let mut replacements: Vec<(String, String)> = Vec::new();
+    for section in document.sections.iter().filter(|s| !s.hidden) {
+        if changelog.title_configured(&section.kind) {
+            continue;
+        }
+        let Some(kind) = normalize_change_kind(&section.kind) else {
+            continue;
+        };
+        if let Some(line) = headings.get(kind) {
+            let ours = format!("### {}", section.title);
+            if *line != ours {
+                replacements.push((ours, line.clone()));
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return rendered.to_owned();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (index, line) in rendered.split('\n').enumerate() {
+        let replaced = (index > 0)
+            .then(|| replacements.iter().find(|(ours, _)| ours == line))
+            .flatten();
+        out.push(replaced.map_or_else(|| line.to_owned(), |(_, theirs)| theirs.clone()));
+    }
+    out.join("\n")
+}
+
+/// Draft statistics (`draft json --stats`): items by section, SemVer impact, PRs, hidden items
+/// and where each summary came from.
+pub fn stats(document: &DraftDocument, style: SummaryStyle) -> Value {
+    let items: Vec<&DraftItem> = document
+        .sections
+        .iter()
+        .flat_map(|s| s.items.iter())
+        .collect();
+    let shown: Vec<&DraftItem> = items.iter().copied().filter(|i| !i.hidden).collect();
+    let mut semver: IndexMap<String, usize> = ["major", "minor", "patch", "none"]
+        .iter()
+        .map(|k| ((*k).to_owned(), 0))
+        .collect();
+    let mut provenance: IndexMap<String, usize> =
+        ["fragment", "human", "model", "prose", "evidence"]
+            .iter()
+            .map(|k| ((*k).to_owned(), 0))
+            .collect();
+    for item in &shown {
+        *semver.entry(item.semver.clone()).or_default() += 1;
+        let source = if item
+            .edited_summary
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            "human"
+        } else if !item.fragments.is_empty() {
+            "fragment"
+        } else if item.summary_source.starts_with("LLM") {
+            "model"
+        } else if style == SummaryStyle::Prose {
+            "prose"
+        } else {
+            "evidence"
+        };
+        *provenance.entry(source.into()).or_default() += 1;
+    }
+    let bump = ["major", "minor", "patch"]
+        .into_iter()
+        .find(|k| semver.get(*k).is_some_and(|n| *n > 0))
+        .unwrap_or("none");
+    let mut prs: Vec<i64> = shown.iter().filter_map(|i| i.pr_number).collect();
+    prs.sort_unstable();
+    prs.dedup();
+    let unconventional: Vec<&str> = items
+        .iter()
+        .filter(|i| {
+            i.commit_signals
+                .iter()
+                .any(|s| s == crate::changelog::UNCONVENTIONAL_SIGNAL)
+        })
+        .map(|i| i.id.as_str())
+        .collect();
+    serde_json::json!({
+        "items": items.len(),
+        "visible": shown.len(),
+        "hidden": items.iter().filter(|i| i.hidden).count(),
+        "sections": document.sections.iter().map(|s| serde_json::json!({
+            "id": s.kind,
+            "title": s.title,
+            "items": s.items.iter().filter(|i| !i.hidden).count(),
+            "hidden_items": s.items.iter().filter(|i| i.hidden).count(),
+            "rendered": !s.hidden,
+        })).collect::<Vec<_>>(),
+        "semver": semver,
+        "suggested_bump": bump,
+        "pull_requests": prs.len(),
+        "summary_provenance": provenance,
+        "fragments": document.fragments.len(),
+        "unconventional": unconventional,
     })
 }
 
@@ -527,12 +700,15 @@ pub fn apply_changelog(existing: &str, rendered: &str, version: &str) -> (String
     if existing.trim().is_empty() {
         return (rendered.to_owned(), "create".into());
     }
-    let lines: Vec<&str> = existing.lines().collect();
-    if lines.first().is_some_and(|l| l.starts_with('#')) {
-        let prefix = format!("{}\n\n", lines[0]);
-        let suffix = lines[1..].join("\n");
-        let suffix = suffix.trim_start_matches('\n');
-        let mut updated = prefix + rendered.trim_end() + "\n";
+    if existing.starts_with('#') {
+        // Insert after the title line; everything after it is kept byte for byte.
+        let (title, suffix) = existing.split_once('\n').unwrap_or((existing, ""));
+        let suffix = suffix.trim_start_matches(['\n', '\r']);
+        let mut updated = format!(
+            "{}\n\n{}\n",
+            title.trim_end_matches('\r'),
+            rendered.trim_end()
+        );
         if !suffix.is_empty() {
             updated.push('\n');
             updated.push_str(suffix);
@@ -568,7 +744,7 @@ mod tests {
         assert_eq!(action, "insert");
         assert_eq!(
             updated,
-            "# Changelog\n\n### v2 (2026-01-02)\n\n### Added\n- New\n\n### v1 (2026-01-01)\n- Old"
+            "# Changelog\n\n### v2 (2026-01-02)\n\n### Added\n- New\n\n### v1 (2026-01-01)\n- Old\n"
         );
         let existing = "### v2 (2025-12-31)\n\n### Fixed\n- Stale\n\n### v1 (2026-01-01)\n- Old\n";
         let (updated, action) = apply_changelog(existing, rendered, "v2");

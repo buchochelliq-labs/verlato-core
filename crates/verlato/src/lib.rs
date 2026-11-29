@@ -15,6 +15,7 @@
 
 pub mod adaptive;
 pub mod assist;
+pub mod changelog;
 pub mod classifier;
 pub mod cli;
 pub mod config;
@@ -22,6 +23,7 @@ pub mod drafts;
 pub mod engine;
 pub mod evidence;
 pub mod extensions;
+pub mod fragments;
 pub mod git;
 pub mod grouper;
 pub mod intents;

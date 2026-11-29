@@ -304,13 +304,14 @@ impl Context {
                 label,
                 json!({"detail": group_detail(group), "current": index, "total": total, "unit": "changeset"}),
             );
-            let item = classify(
+            let mut item = classify(
                 group,
                 base,
                 head,
                 assist.as_ref(),
                 self.config.summary_style(),
             );
+            crate::changelog::apply_conventional_mode(&mut item, self.config.conventional_commits);
             trace_progress(
                 stage,
                 "Classified changeset",
@@ -331,7 +332,7 @@ impl Context {
     ) -> Result<Vec<ChangeItem>> {
         let default = ModelRequest::default();
         let request = model.unwrap_or(&default);
-        if request
+        let mut items = if request
             .provider
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty())
@@ -353,7 +354,45 @@ impl Context {
                 request,
                 false,
             )
+        }?;
+        let fragments = self.fragments()?;
+        crate::fragments::apply(&mut items, &fragments, base, head);
+        Ok(items)
+    }
+
+    /// The release-note fragments in `changelog.fragments.directory`.
+    pub fn fragments(&self) -> Result<Vec<crate::fragments::Fragment>> {
+        crate::fragments::load(&self.cwd, &self.config.changelog.fragments.directory)
+    }
+
+    /// Refuse to publish changes without a Conventional Commit that nobody reviewed, when
+    /// `conventional_commits` is `require`.
+    fn check_conventional(&self, document: &DraftDocument) -> Result<()> {
+        if self.config.conventional_commits != crate::changelog::ConventionalMode::Require {
+            return Ok(());
         }
+        let pending: Vec<String> = document
+            .sections
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .filter(|i| {
+                !i.hidden
+                    && !["accepted", "edited"].contains(&i.status.as_str())
+                    && i.commit_signals
+                        .iter()
+                        .any(|s| s == crate::changelog::UNCONVENTIONAL_SIGNAL)
+            })
+            .map(|i| format!("{} ({})", i.title, i.id))
+            .collect();
+        anyhow::ensure!(
+            pending.is_empty(),
+            "conventional_commits is \"require\": {} change(s) have no Conventional Commit message and \
+             have not been reviewed: {}. Accept, edit or hide them (verlato draft review), add a \
+             release-note fragment, or reword the commits.",
+            pending.len(),
+            pending.join(", ")
+        );
+        Ok(())
     }
 
     /// Unreconciled items for a range; `persist` appends them to state (`generate`).
@@ -520,7 +559,26 @@ impl Context {
                 .map(|item| (item.id.clone(), item.status.clone()))
                 .collect(),
         })?;
-        let result = drafts::apply_document(&self.config, document, target, file, &self.cwd)?;
+        self.check_conventional(document)?;
+        let mut result = drafts::apply_document(&self.config, document, target, file, &self.cwd)?;
+        if result.format == "changelog" && !document.fragments.is_empty() {
+            let settings = &self.config.changelog.fragments;
+            let done = crate::fragments::consume(
+                &self.cwd,
+                &settings.directory,
+                &document.fragments,
+                settings.on_apply,
+                &document.version,
+            )?;
+            let action = match settings.on_apply {
+                crate::changelog::FragmentConsume::Delete => "deleted",
+                crate::changelog::FragmentConsume::Archive => "archived",
+                crate::changelog::FragmentConsume::Keep => "kept",
+            };
+            result.fragments = Some(
+                json!({"action": action, "paths": if done.is_empty() { document.fragments.clone() } else { done }}),
+            );
+        }
         crate::extensions::emit(
             "draft.applied",
             json!({"version": document.version, "target": result.target, "path": result.path, "items": document.item_count}),
