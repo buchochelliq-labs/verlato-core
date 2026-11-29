@@ -58,7 +58,7 @@ Tests, Build, Internal, Other.
 ```json
 {
   "engine": "intentumdiff",
-  "engine_version": "intentumdiff-core@1c4bdbc5dfbe",
+  "engine_version": "intentumdiff-core@97bb60cf98e4",
   "verdict": "additive",
   "complete": true,
   "files_reviewed": 1,

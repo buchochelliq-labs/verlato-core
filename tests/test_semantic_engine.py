@@ -134,3 +134,20 @@ def test_large_files_are_too_large_until_the_limit_is_raised(tmp_path: Path):
     raised = _semantic(repo, VERLATO_SEMANTIC_MAX_NODES="200000")
     assert raised["complete"] and raised["files_reviewed"] == 1
     assert raised["meaningful_files"] == ["big.py"]
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        ("cfg/settings.yaml", "a:\n  b: 1\n", "a:\n  b: [1, \n"),
+        ("data.xml", "<a>\n  <b>1</b>\n</a>\n", "<a>\n  <b>1</b\n"),
+    ],
+)
+def test_files_the_parser_cannot_read_are_parse_errors(tmp_path: Path, path: str, before: str, after: str):
+    """A half-typed file has a parser but no tree (core #314): `parse_error`, not `no_parser`."""
+    semantic = _semantic(_repo(tmp_path, {path: before}, {path: after}))
+    assert semantic["files_unreviewed"] == 1 and not semantic["complete"]
+    [unreviewed] = semantic["unreviewed"]
+    assert unreviewed["path"] == path
+    assert unreviewed["kind"] == "parse_error", unreviewed
+    assert "plugin returned error (new)" in unreviewed["reason"]
