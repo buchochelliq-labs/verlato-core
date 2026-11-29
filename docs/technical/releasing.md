@@ -63,24 +63,24 @@ the extension never goes live before the release it downloads from.
 
 ### Pre-releases
 
-0.2.0-beta.1 is a pre-release on every channel:
+0.2.0-beta.2 is a pre-release on every channel:
 
 | Channel | Version | Marked as a pre-release by |
 |---|---|---|
-| GitHub Releases (native bundles) | `0.2.0-beta.1`, tag `v0.2.0-beta.1` | the `-` in the version: rab creates the release with `--prerelease` |
-| PyPI (`verlato-core`) | `0.2.0b1` (maturin's PEP 440 form of the Cargo version) | the version itself: pip installs it only with `--pre` or an exact pin |
-| Marketplace and Open VSX | `0.2.0` | `vsce package --pre-release`, which sets `Microsoft.VisualStudio.Code.PreRelease` in the vsix manifest; both stores read it from the uploaded file |
+| GitHub Releases (native bundles) | `0.2.0-beta.2`, tag `v0.2.0-beta.2` | the `-` in the version: rab creates the release with `--prerelease` |
+| PyPI (`verlato-core`) | `0.2.0b2` (maturin's PEP 440 form of the Cargo version) | the version itself: pip installs it only with `--pre` or an exact pin |
+| Marketplace and Open VSX | `0.2.1` | `vsce package --pre-release`, which sets `Microsoft.VisualStudio.Code.PreRelease` in the vsix manifest; both stores read it from the uploaded file |
 
-The stores accept only plain `x.y.z` versions, which is why the extension's own version (`0.2.0`) differs from
-its runtime's (`verlatoRuntime: 0.2.0-beta.1`). They never reuse a version either, so the next extension
-release, pre-release or stable, needs a higher `x.y.z` (for example `0.2.1` or `0.3.0`).
+The stores accept only plain `x.y.z` versions, which is why the extension's own version (`0.2.1`) differs from
+its runtime's (`verlatoRuntime: 0.2.0-beta.2`). They never reuse a version either, so the next extension
+release, pre-release or stable, needs a higher `x.y.z` (for example `0.2.2` or `0.3.0`).
 
 **Making a stable release:**
 - set a version without a suffix in `Cargo.toml` (`0.3.0`), `release.py sync`;
 - set `verlatoRuntime` and the extension's `version` to match it;
 - drop `--pre-release` from `scripts/package_extension.sh`.
 
-The release tag is named from the native package (`release: name_from: verlato-native`): `release-0.2.0-beta.1`.
+The release tag is named from the native package (`release: name_from: verlato-native`): `release-0.2.0-beta.2`.
 
 ### Python package (PyPI)
 

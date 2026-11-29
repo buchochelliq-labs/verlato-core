@@ -28,10 +28,10 @@ allow it.
 
 ## Install
 
-Verlato 0.2.0-beta.1 is a **pre-release**, so installers need to be told to accept it:
+Verlato 0.2.0-beta.2 is a **pre-release**, so installers need to be told to accept it:
 
 ```sh
-pip install --pre verlato-core   # CPython 3.12+; Linux, macOS, Windows (PyPI: 0.2.0b1)
+pip install --pre verlato-core   # CPython 3.12+; Linux, macOS, Windows (PyPI: 0.2.0b2)
 ```
 
 The VS Code extension is on the Visual Studio Marketplace and Open VSX as a **Pre-Release**

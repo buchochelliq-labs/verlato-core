@@ -32,7 +32,7 @@ review are routed to **needs-review**.
   activity, and the tags, branches, commits and releases a range can start from.
 - **MCP:** start Verlato's MCP server for Copilot agent mode from the Control view.
 
-> **Pre-Release.** Verlato 0.2.0 is a pre-release (it runs Verlato 0.2.0-beta.1). Choose
+> **Pre-Release.** Verlato 0.2.1 is a pre-release (it runs Verlato 0.2.0-beta.2). Choose
 > *Install Pre-Release Version* on this page.
 
 ## Requirements

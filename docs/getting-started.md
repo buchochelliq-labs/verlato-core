@@ -4,8 +4,8 @@
 
 !!! warning "Pre-release"
 
-    Verlato 0.2.0-beta.1 is a pre-release (beta). Every channel marks it as one: PyPI
-    (`0.2.0b1`), GitHub Releases (`v0.2.0-beta.1`, a pre-release) and the VS Code Marketplace and
+    Verlato 0.2.0-beta.2 is a pre-release (beta). Every channel marks it as one: PyPI
+    (`0.2.0b2`), GitHub Releases (`v0.2.0-beta.2`, a pre-release) and the VS Code Marketplace and
     Open VSX (a Pre-Release version). Installers only offer it when asked to, as shown below.
 
 Verlato is a single native program with the IntentumDiff engine linked in. It needs git on
@@ -15,7 +15,7 @@ distribution below includes. Pick one.
 ### With pip
 
 ```sh
-pip install --pre verlato-core          # or: pip install verlato-core==0.2.0b1
+pip install --pre verlato-core          # or: pip install verlato-core==0.2.0b2
 ```
 
 The [`verlato-core` package on PyPI](https://pypi.org/project/verlato-core/) is a thin wrapper over the
@@ -33,8 +33,8 @@ Windows), and a `SHA256SUMS` file:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf verlato-v0.2.0-beta.1-x86_64-unknown-linux-gnu.tar.gz
-verlato-v0.2.0-beta.1-x86_64-unknown-linux-gnu/verlato --version
+tar -xzf verlato-v0.2.0-beta.2-x86_64-unknown-linux-gnu.tar.gz
+verlato-v0.2.0-beta.2-x86_64-unknown-linux-gnu/verlato --version
 ```
 
 The archive holds the `verlato` executable with the parser bundle beside it in `wasm/`. Keep
