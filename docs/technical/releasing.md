@@ -15,9 +15,12 @@ read it from Cargo.
 | Package (`rab.yml`) | Registry | Record tag | What |
 |---|---|---|---|
 | `verlato-native` | GitHub Releases | `v<version>` | per-platform native bundles and `SHA256SUMS` |
-| `verlato` | PyPI | `verlato-v<version>` | abi3 wheels (CPython 3.12+) and the sdist |
+| `verlato-core` | PyPI | `verlato-core-v<pep440 version>` | abi3 wheels (CPython 3.12+) and the sdist |
+| `buchochelliq-labs.verlato-vscode` | VS Code Marketplace and Open VSX | `buchochelliq-labs.verlato-vscode-v<x.y.z>` | the extension's `.vsix` |
 
-The release itself is tagged `release-<version>` (rab's default), named after the `verlato` package.
+The release itself is tagged `release-<version>` (rab's default), named after the `verlato-native` package.
+`rab.yml` also declares the documentation site (`sites:`), which is deployed by the docs workflow, not by
+a release (see [Documentation site](#documentation-site)).
 
 ### Native bundles (GitHub release assets)
 
@@ -150,11 +153,28 @@ A published version is permanent: to fix a failed release, fix the cause and run
 publishes only what is missing). See rab's
 [recovery guide](https://github.com/buchochelliq-labs/release-asset-bundle/blob/main/docs/recovery.md).
 
+## Documentation site
+
+The docs site is `rab.yml`'s `docs` site: `root: site`, built with `zensical build --strict`, deployed to
+GitHub Pages. The docs workflow (`.github/workflows/docs.yml`) builds it with `release.py site build` on
+every pull request and push to `main`, and on `main` deploys it with rab's `deploy-site` action. That action
+waits until the run lists the Pages artifact, retries a deploy that fails on GitHub's timing, and then
+fetches the site's `verify` files (`index.html`, `guide/index.html`, `reference/cli/index.html`) back and
+compares them with the build, for up to 15 minutes. Pages' source must be *GitHub Actions*
+(*Settings → Pages*). Locally, `python3 .github/rab/scripts/release.py site plan --site docs` shows the
+plan and `site build --site docs` builds into `site/`.
+
 ## Keeping rab current
 
-`.github/rab/` and `.github/workflows/rab-build.yml` are an installed, pinned copy; do not edit them (CI runs
-`release.py vendored`, which fails on any change). To update rab, pull its repository and run
-`python3 ../release-asset-bundle/scripts/release.py install` from the repository root, then open a PR.
+`.github/rab/` and `.github/workflows/rab-build.yml` are an installed, pinned copy (rab v2.4.2, the latest
+tagged release; `.github/rab/manifest.json` records the version and commit); do not edit them (CI runs
+`release.py vendored`, which fails on any change). To update rab, clone its repository at the release tag
+and run `python3 ../release-asset-bundle/scripts/release.py install` from the repository root, then open
+a PR. `release.py status` (online) also says when the installed copy is behind rab's latest release.
+`install` keeps rab's copy out of Dependabot (`.github/dependabot.yml`'s `exclude-paths`); Dependabot
+covers this repository's own GitHub Actions, Python, Cargo (except the pinned IntentumDiff engine) and the
+extension's npm dependencies.
 `.github/workflows/release.yml` is Verlato's own file: it keeps the `publish-github`, `publish-pypi` and
-`publish-vscode` jobs (the last with the environment `marketplace`); the template's crates.io, npm,
-Homebrew and Chocolatey jobs were removed because Verlato publishes none of those.
+`publish-vscode` jobs (the last with the environment `marketplace`, after `publish-github`); the
+template's crates.io, npm, Homebrew and Chocolatey jobs were removed because Verlato publishes none of
+those.
