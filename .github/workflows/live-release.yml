@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release to check (SemVer, e.g. 0.2.0-beta.1); empty for package.json's verlatoRuntime
+        description: Release to check (SemVer, e.g. 0.2.0-beta.1); empty for the latest published release
         required: false
   schedule:
     - cron: "17 6 * * 1"
@@ -37,8 +37,26 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run build
+      # Without an explicit version, check the newest published native release (pre-releases
+      # included), not main's verlatoRuntime, which runs ahead of the release until it is tagged.
+      - name: Choose the release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          version="$REQUESTED"
+          if [ -z "$version" ]; then
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" \
+              --jq '[.[] | select(.draft | not) | select(.tag_name | test("^v[0-9]"))][0].tag_name')"
+            version="${tag#v}"
+          fi
+          [ -n "$version" ] || { echo "::error::no published release to check"; exit 1; }
+          echo "Checking release $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Download, verify and run the published runtime
         env:
           VERLATO_LIVE_RELEASE_TEST: "1"
-          VERLATO_LIVE_RELEASE_VERSION: ${{ inputs.version }}
+          VERLATO_LIVE_RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: node --test --test-reporter=spec test/liveRelease.test.js
