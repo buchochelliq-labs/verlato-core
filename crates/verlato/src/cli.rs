@@ -130,6 +130,38 @@ enum Command {
     /// Export model telemetry debug logs.
     #[command(subcommand)]
     ModelLogs(ModelLogsCommand),
+    /// Write and list release-note fragments (changelog.d/).
+    #[command(subcommand)]
+    Fragment(FragmentCommand),
+}
+
+#[derive(Subcommand)]
+enum FragmentCommand {
+    /// Write a release-note fragment that replaces or extends a change's summary, or adds an entry.
+    New {
+        /// The release-note text.
+        text: String,
+        /// Changelog section (a change kind such as added, fixed, security).
+        #[arg(long)]
+        section: Option<String>,
+        /// The pull request the fragment describes.
+        #[arg(long)]
+        pr: Option<i64>,
+        /// A commit (at least 7 hex digits) of the change the fragment describes.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Mark the change as breaking.
+        #[arg(long)]
+        breaking: bool,
+        /// Add the text after the inferred summary instead of replacing it.
+        #[arg(long)]
+        append: bool,
+        /// File name (without .md). Defaults to pr-<n> or a slug of the text.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List the release-note fragments as JSON.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -190,7 +222,13 @@ struct ScanArgs {
 #[derive(Subcommand)]
 enum DraftCommand {
     /// The draft for a range as a JSON document (items, sections, rendered Markdown).
-    Json(DraftArgs),
+    Json {
+        #[command(flatten)]
+        draft: DraftArgs,
+        /// Add counts by section, SemVer impact and summary provenance (`stats`).
+        #[arg(long)]
+        stats: bool,
+    },
     /// The draft for a range rendered as GitHub release notes (Markdown).
     Preview(DraftArgs),
     /// Write the draft into a release-note file (a target from verlato.json, or --file).
@@ -523,8 +561,12 @@ fn execute(cli: Cli) -> Result<i32> {
         Command::Service => return service::run(&cwd),
         Command::Serve => return crate::mcp::run(&cwd),
         Command::Draft(command) => match command {
-            DraftCommand::Json(args) => {
-                let document = draft(&ctx, &args)?;
+            DraftCommand::Json { draft: args, stats } => {
+                let mut document = draft(&ctx, &args)?;
+                if stats {
+                    document.stats =
+                        Some(crate::drafts::stats(&document, ctx.config.summary_style()));
+                }
                 crate::pipeline::trace_progress(
                     "draft_json_serializing",
                     "Serializing draft document",
@@ -776,6 +818,31 @@ fn execute(cli: Cli) -> Result<i32> {
             };
             json_out(&ctx.draft_conventional_commit(&base, &head, &sha, &request)?)?;
         }
+        Command::Fragment(FragmentCommand::New {
+            text,
+            section,
+            pr,
+            commit,
+            breaking,
+            append,
+            name,
+        }) => {
+            let fragment = crate::fragments::create(
+                &cwd,
+                &ctx.config.changelog.fragments.directory,
+                &crate::fragments::NewFragment {
+                    text,
+                    section,
+                    pr,
+                    commit,
+                    breaking,
+                    append,
+                    name,
+                },
+            )?;
+            json_out(&fragment)?;
+        }
+        Command::Fragment(FragmentCommand::List) => json_out(&ctx.fragments()?)?,
         Command::Doctor(DoctorCommand::Engine) => {
             json_out(&engine::engine_info(
                 ctx.diff_engine(),

@@ -31,6 +31,7 @@ Commands:
   doctor      Health checks for the semantic engine and model providers
   commit      Draft Conventional Commit messages from commit evidence
   model-logs  Export model telemetry debug logs
+  fragment    Write and list release-note fragments (changelog.d/)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -230,6 +231,8 @@ Options:
           Privacy mode for model evidence: metadata-only, local-summary-then-ai or trusted-provider-patch
       --allow-remote-patches
           Allow trusted-provider-patch evidence for remote providers
+      --stats
+          Add counts by section, SemVer impact and summary provenance (`stats`)
   -h, --help
           Print help
 ```
@@ -723,5 +726,55 @@ Options:
       --format <FORMAT>            Output format: one JSON document, or one record per line [default: json] [possible values: json, jsonl]
       --output <OUTPUT>            Optional output path. Defaults to stdout
       --event <EVENT>              Filter to one event name. Can be provided more than once
+  -h, --help                       Print help
+```
+
+### `verlato fragment`
+
+```text
+Write and list release-note fragments (changelog.d/)
+
+Usage: verlato fragment [OPTIONS] <COMMAND>
+
+Commands:
+  new   Write a release-note fragment that replaces or extends a change's summary, or adds an entry
+  list  List the release-note fragments as JSON
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --diff-engine <DIFF_ENGINE>  Change-evidence engine: intentumdiff (semantic review, default) or git (legacy text patches) [possible values: intentumdiff, git]
+  -h, --help                       Print help
+```
+
+#### `verlato fragment new`
+
+```text
+Write a release-note fragment that replaces or extends a change's summary, or adds an entry
+
+Usage: verlato fragment new [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>  The release-note text
+
+Options:
+      --diff-engine <DIFF_ENGINE>  Change-evidence engine: intentumdiff (semantic review, default) or git (legacy text patches) [possible values: intentumdiff, git]
+      --section <SECTION>          Changelog section (a change kind such as added, fixed, security)
+      --pr <PR>                    The pull request the fragment describes
+      --commit <COMMIT>            A commit (at least 7 hex digits) of the change the fragment describes
+      --breaking                   Mark the change as breaking
+      --append                     Add the text after the inferred summary instead of replacing it
+      --name <NAME>                File name (without .md). Defaults to pr-<n> or a slug of the text
+  -h, --help                       Print help
+```
+
+#### `verlato fragment list`
+
+```text
+List the release-note fragments as JSON
+
+Usage: verlato fragment list [OPTIONS]
+
+Options:
+      --diff-engine <DIFF_ENGINE>  Change-evidence engine: intentumdiff (semantic review, default) or git (legacy text patches) [possible values: intentumdiff, git]
   -h, --help                       Print help
 ```

@@ -68,13 +68,14 @@ This backlog is the implementation tracker for the MVP and near-term follow-ups 
    - Add connection lifecycle states so VS Code can show when the service is starting, ready, degraded, or unavailable.
 3. **Changelog taxonomy and release-note intelligence**
    - [x] Expand the built-in changelog sections beyond `Added`, `Changed`, and `Fixed` to include breaking changes, removals, deprecations, security, docs, performance, refactors, tests, build, internal work, and other changes.
-   - [ ] Add configurable section taxonomy, ordering, aliases, and display titles in `verlato.json`, with Keep a Changelog-style defaults.
-   - [ ] Detect and preserve existing changelog section conventions when applying drafts to a target file.
-   - [ ] Keep breaking changes protected: never silently hide them behind internal/test/docs filters, and always expose their major-version impact in draft/review surfaces.
-   - [ ] Add release-note fragment support inspired by Changesets/Towncrier-style workflows, so explicit human-written snippets can override or seed inferred summaries.
-   - [ ] Layer classification evidence in a predictable order: release fragments, PR labels, conventional commits, file status/path signals, diff evidence, then model suggestions.
-   - [ ] Add strictness modes for unconventional histories: require conventional commits, bucket unconventional changes under `Other`, or allow diff-first fallback inference.
-   - [ ] Include draft/review stats by changelog section, SemVer impact, author, scope, PR count, hidden item count, and suggestion provenance.
+   - [x] Add configurable section taxonomy, ordering, aliases, and display titles in `verlato.json`, with Keep a Changelog-style defaults.
+   - [x] Detect and preserve existing changelog section conventions when applying drafts to a target file.
+   - [x] Keep breaking changes protected: never silently hide them behind internal/test/docs filters, and always expose their major-version impact in draft/review surfaces.
+   - [x] Add release-note fragment support inspired by Changesets/Towncrier-style workflows, so explicit human-written snippets can override or seed inferred summaries.
+   - [x] Layer classification evidence in a predictable order, documented in docs/guide/changelog.md: release fragments, conventional commits, PR labels, diff evidence, file status/path signals, then model suggestions.
+   - [x] Add strictness modes for unconventional histories: require conventional commits, bucket unconventional changes under `Other`, or allow diff-first fallback inference.
+   - [x] Include draft stats by changelog section, SemVer impact, PR count, hidden item count, and summary provenance (`draft json --stats`).
+   - [ ] Add per-author and per-scope counts to the draft stats.
 4. **Scale and collaboration**
    - Add auth/session strategy for non-local or multi-client MCP transports.
    - Add optional DuckDB/Delta-backed analytical storage for larger repositories and feedback/model telemetry exploration.

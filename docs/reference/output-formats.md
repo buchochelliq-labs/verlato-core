@@ -31,6 +31,11 @@ PRs, commits and files with it). Sections follow the order Breaking Changes, Add
 Changed, Deprecated, Removed, Fixed, Security, Documentation, Performance, Refactoring,
 Tests, Build, Internal, Other.
 
+With [changelog conventions](../guide/changelog.md) configured, a section's `kind` is its
+section id and its `title` the configured title, sections follow the configured order, a
+section left out by `changelog.hide` has `"hidden": true`, and the document lists the
+release-note fragments it used in `fragments`. Neither key appears otherwise.
+
 ### Draft items
 
 | Field | Meaning |
@@ -51,6 +56,7 @@ Tests, Build, Internal, Other.
 | `reviewed_by`, `reviewed_at`, `edited_summary` | the reviewer's decision |
 | `summary_provenance` | for applied suggestions: provider, model, prompt hash, tone, style, response metadata and time |
 | `diff_engine` | `intentumdiff` or `git` |
+| `fragments` | the release-note fragments that wrote or extended the item (only when there are any) |
 | `semantic` | the IntentumDiff review (below), or `null` with the `git` engine |
 
 ### The semantic block
@@ -86,6 +92,31 @@ Tests, Build, Internal, Other.
 `verdict` is one of `behavioral`, `additive`, `refactor-only`, `style-only` and `unreviewed`
 (see [Semantic evidence](../technical/semantic-evidence.md)).
 
+### Draft stats
+
+`draft json --stats` and `draft.get` with `"stats": true` add:
+
+```json
+"stats": {
+  "items": 5, "visible": 5, "hidden": 0,
+  "sections": [
+    {"id": "breaking", "title": "Breaking Changes", "items": 1, "hidden_items": 0, "rendered": true},
+    {"id": "documentation", "title": "Documentation", "items": 1, "hidden_items": 0, "rendered": false}
+  ],
+  "semver": {"major": 1, "minor": 1, "patch": 1, "none": 2},
+  "suggested_bump": "major",
+  "pull_requests": 1,
+  "summary_provenance": {"fragment": 2, "human": 0, "model": 0, "prose": 3, "evidence": 0},
+  "fragments": 2,
+  "unconventional": ["ci_cc54b89dbf65"]
+}
+```
+
+`semver`, `pull_requests` and `summary_provenance` count visible items (not hidden by review).
+`summary_provenance` says where each summary came from: a fragment, a reviewer's edit, a
+model, or Verlato's own sentence (`prose`) or evidence text (`evidence`, with
+`summary_style: evidence`). `unconventional` lists the changes `conventional_commits` flagged.
+
 ## Rendered Markdown
 
 The `github-release` format (`draft preview`, `render --format github-release`):
@@ -114,7 +145,9 @@ The `changelog` format uses `### v1.1.0 (2026-11-10)` as the release heading. Wi
 |---|---|
 | `scan`, `generate` | an array of change items as stored in state |
 | `reconcile` | `{"unpublished": [...items], "count": n}` |
-| `draft apply` | `{"target", "path", "format", "action": "create" or "update", "bytes_written"}` |
+| `draft apply` | `{"target", "path", "format", "action", "bytes_written"}`; `action` is `create`, `insert`, `replace` or `prepend` for a changelog (`replace` for other formats), and `fragments: {"action": "deleted", "archived" or "kept", "paths"}` is added when release-note fragments were used |
+| `fragment new` | the fragment written: `path`, `section`, `pr`, `commit`, `breaking`, `mode`, `text` |
+| `fragment list` | an array of fragments, as `fragment new` prints them |
 | `draft review` | the updated change item |
 | `draft suggest --preview` | the run (`provider`, `privacy`, `strategy`, `tone`, `performance`, `batch_count`, ...) and per-item `items` with candidates, evidence and the audit record |
 | `draft prompt` | the prompt, evidence, privacy record and audit (`ai_request`) for one item |

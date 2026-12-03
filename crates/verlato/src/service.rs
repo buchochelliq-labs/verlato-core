@@ -262,7 +262,14 @@ fn dispatch(cwd: &Path, method: &str, params: &Map<String, Value>) -> Result<Val
                 Some(&request.model()),
             )?;
             match method {
-                "draft.get" => to_value(serde_json::to_value(&document)),
+                "draft.get" => {
+                    let mut document = document;
+                    if params.get("stats").and_then(Value::as_bool) == Some(true) {
+                        document.stats =
+                            Some(crate::drafts::stats(&document, ctx.config.summary_style()));
+                    }
+                    to_value(serde_json::to_value(&document))
+                }
                 "draft.preview" => Ok(json!(document.rendered["github-release"])),
                 _ => {
                     let target = params
@@ -342,6 +349,23 @@ fn dispatch(cwd: &Path, method: &str, params: &Map<String, Value>) -> Result<Val
                 }
             };
             Ok(ctx.draft_conventional_commits(base, &head, shas.as_deref(), &request)?)
+        }
+        "fragment.list" => to_value(serde_json::to_value(ctx.fragments()?)),
+        "fragment.new" => {
+            let fragment = crate::fragments::create(
+                cwd,
+                &ctx.config.changelog.fragments.directory,
+                &crate::fragments::NewFragment {
+                    text: required(params, "text")?.to_owned(),
+                    section: optional(params, "section"),
+                    pr: params.get("pr").and_then(Value::as_i64),
+                    commit: optional(params, "commit"),
+                    breaking: params.get("breaking").and_then(Value::as_bool) == Some(true),
+                    append: params.get("append").and_then(Value::as_bool) == Some(true),
+                    name: optional(params, "name"),
+                },
+            )?;
+            to_value(serde_json::to_value(fragment))
         }
         "state.show" => Ok(ctx.state_show()?),
         "state.clear_working" => Ok(ctx.clear_working_state()?),
