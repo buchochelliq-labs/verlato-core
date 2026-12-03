@@ -1,5 +1,15 @@
 name: CI
 
+# Pull requests run only the jobs a change needs, as planned by iq-ci (buchochelliq-labs/iq-ci)
+# from iq-ci.yml; pushes, release runs (workflow_call) and manual runs run everything. `ci-ok` is
+# the one required check: it passes when every job the plan needed succeeded.
+#
+# verlato-core is public and iq-ci is private, so the `trim` job checks iq-ci out with a token from
+# the iq-ci GitHub App (secrets TRIM_CI_APP_CLIENT_ID and TRIM_CI_APP_PRIVATE_KEY). Without the
+# token (forks, Dependabot, an outage) every step that needs it is skipped or tolerated and a
+# fallback plans a full run: CI is then exactly as without iq-ci, never less.
+# See docs/technical/testing.md ("CI").
+
 on:
   push:
     branches: [main, feature/initial]
@@ -15,7 +25,66 @@ permissions:
   contents: read
 
 jobs:
+  trim:
+    runs-on: ubuntu-latest
+    outputs:
+      # The tool's plan, or the fallback's full run (one of the two is set).
+      full: ${{ steps.trim.outcome == 'success' && steps.trim.outputs.full || steps.fallback.outputs.full }}
+      jobs: ${{ steps.trim.outcome == 'success' && steps.trim.outputs.jobs || steps.fallback.outputs.jobs }}
+      plan: ${{ steps.trim.outcome == 'success' && steps.trim.outputs.plan || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}    # empty on push and pull_request: the default
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mint a token to read iq-ci
+        id: app-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.TRIM_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRIM_CI_APP_PRIVATE_KEY }}
+          owner: buchochelliq-labs
+          repositories: iq-ci
+          permission-contents: read
+      - name: Check out iq-ci
+        id: tool
+        if: steps.app-token.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: buchochelliq-labs/iq-ci
+          ref: f547fb1dda0bb64330c22163de5bec7e0edd360d    # move together with ci-ok's pin
+          token: ${{ steps.app-token.outputs.token }}
+          path: .iq-ci
+          persist-credentials: false
+      # A planner error is a full run, never a skipped job.
+      - id: trim
+        if: steps.tool.outcome == 'success'
+        continue-on-error: true
+        uses: ./.iq-ci
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          # A release always tests everything.
+          full: ${{ inputs.ref && 'release gate (workflow_call)' || '' }}
+      # No planner: every job in iq-ci.yml.
+      - id: fallback
+        if: steps.trim.outcome != 'success'
+        name: Plan a full run without iq-ci
+        run: |
+          echo "::warning::iq-ci did not plan this run (no iq-ci App token, or it failed): running everything."
+          python3 -m pip install --quiet pyyaml
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, yaml
+          jobs = yaml.safe_load(open("iq-ci.yml"))["jobs"]
+          print("full=true")
+          print("jobs=" + json.dumps({j: True for j in jobs}))
+          PY
+
   rust:
+    needs: trim
+    if: fromJSON(needs.trim.outputs.jobs)['rust']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,6 +103,8 @@ jobs:
         run: cargo test --workspace --locked
 
   python:
+    needs: trim
+    if: fromJSON(needs.trim.outputs.jobs)['python']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +144,8 @@ jobs:
   # and installs it in a fresh venv, so a wheel that builds but cannot be imported fails the PR
   # rather than the release (0.2.0's Linux wheels imported with "undefined symbol: le16toh").
   wheel:
+    needs: trim
+    if: fromJSON(needs.trim.outputs.jobs)['wheel']
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +181,8 @@ jobs:
         run: scripts/test_wheel.sh dist/*.whl
 
   extension:
+    needs: trim
+    if: fromJSON(needs.trim.outputs.jobs)['extension']
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -123,3 +198,59 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
+
+  # The one required check. Never gated by the plan; it runs whatever happened above.
+  ci-ok:
+    needs: [trim, rust, python, wheel, extension]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - id: app-token
+        if: needs.trim.outputs.plan != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.TRIM_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRIM_CI_APP_PRIVATE_KEY }}
+          owner: buchochelliq-labs
+          repositories: iq-ci
+          permission-contents: read
+      - id: tool
+        if: steps.app-token.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: buchochelliq-labs/iq-ci
+          ref: f547fb1dda0bb64330c22163de5bec7e0edd360d    # move together with trim's pin
+          token: ${{ steps.app-token.outputs.token }}
+          path: .iq-ci
+          persist-credentials: false
+      - name: Every job the change needed succeeded
+        if: steps.tool.outcome == 'success'
+        uses: ./.iq-ci
+        with:
+          command: verify
+          workflow: ci.yml
+          token: ${{ steps.app-token.outputs.token }}
+          needs: ${{ toJSON(needs) }}
+          plan: ${{ needs.trim.outputs.plan }}
+      # Without a plan (or without the tool), the run must have been full, and then every job
+      # must have succeeded.
+      - name: Every job succeeded (no plan)
+        if: steps.tool.outcome != 'success'
+        env:
+          FULL: ${{ needs.trim.outputs.full }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "dependency results: $RESULTS"
+          if [ "$FULL" != true ]; then
+            echo "::error::No usable plan, and the run was not full."
+            exit 1
+          fi
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "::error::A required CI job did not succeed (got '$r')."
+              exit 1
+            fi
+          done
+          echo "All CI jobs succeeded."

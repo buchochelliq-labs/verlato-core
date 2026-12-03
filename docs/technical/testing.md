@@ -45,3 +45,50 @@ tests or `tests/test_python_package.py`.
 Tests make no network calls: model providers are tested against local fake servers and the
 `mock` provider; git fixtures use fixed authors and dates, so commit IDs are stable. The
 IntentumDiff parser bundle is needed for engine tests (`scripts/fetch_intentumdiff_parsers.sh`).
+
+## CI
+
+`.github/workflows/ci.yml` has four jobs: `rust` (fmt, clippy, tests), `python` (the package,
+ruff, mypy, pytest with the golden parity suite, the CLI reference check, rab's checks), `wheel`
+(the wheel built the way the release builds it, installed and used on Linux, macOS and Windows)
+and `extension` (the VS Code extension's tests).
+
+A pull request runs only the jobs its change needs, as planned by
+[iq-ci](https://github.com/buchochelliq-labs/iq-ci) from `iq-ci.yml`:
+
+| A change to | Runs |
+|---|---|
+| a crate (`crates/**`), or a file compiled into one (`README.md`, `AGENT.md`, `verlato.sample.json`, `docs/technical/architecture.md` and the agent guidance the MCP server serves; `.github/iq-ci-rules.toml`) | `rust`, `python`, `wheel` |
+| the Python package, tests or scripts, `rab.yml`, rab's installed copy | `python` (and `wheel` for the packaging files) |
+| `vscode-extension/**` | `extension` |
+| other documentation (`docs/**`, Markdown), issue templates, Dependabot | none (the docs workflow still builds the site) |
+| a workflow, `iq-ci.yml`, the rules file, the workspace `Cargo.toml`, `.cargo/**` | everything |
+| a file `iq-ci.yml` does not account for | everything |
+
+Pushes to `main`, release runs (`workflow_call` from `release.yml`), manual runs and schedules
+always run everything, as does a pull request with the `ci-full` label.
+
+**`ci-ok` is the one required check.** It runs after every job, skipped or not, and passes only
+when every job the plan needed succeeded (a skipped job the plan did not need is fine; a missing
+or failed one is not). Branch protection should require `ci-ok` and nothing else, so a
+pull request that skips `wheel` can still merge.
+
+verlato-core is public and iq-ci is private, so the `trim` job checks iq-ci out with a token from
+the organization's iq-ci GitHub App (repository or organization secrets `TRIM_CI_APP_CLIENT_ID`
+and `TRIM_CI_APP_PRIVATE_KEY`). Without them (pull requests from forks, Dependabot unless the
+secrets are also Dependabot secrets, an outage), the trim falls back to a full run: slower,
+never wrong.
+
+To see what a branch would run, with the iq-ci CLI
+(`cargo install --git https://github.com/buchochelliq-labs/iq-ci`, organization members):
+
+```sh
+iq-ci check-config
+iq-ci plan --base origin/main
+echo vscode-extension/src/extension.ts | iq-ci plan --changed-files -
+```
+
+When adding a CI job: give it an entry in `iq-ci.yml` named after its job id, gate it with
+`needs: trim` and `if: fromJSON(needs.trim.outputs.jobs)['<job>']`, and add it to `ci-ok`'s
+`needs`. When a crate starts reading a file outside itself, add the file to
+`.github/iq-ci-rules.toml`.

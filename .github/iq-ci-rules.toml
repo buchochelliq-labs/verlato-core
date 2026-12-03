@@ -1,0 +1,24 @@
+# Determinator path rules for iq-ci's Cargo provider (iq-ci.yml's `providers.cargo.rules`;
+# format: https://docs.rs/determinator, "rules").
+#
+# Each rule maps a file outside a crate to the crate that reads it, so a change to the file tests
+# that crate and everything that depends on it (verlato-python, the wheel). Files inside a crate
+# need no rule. Found with
+#   grep -rnoE 'include_(str|bytes)!\("[^"]+"\)' crates
+# Keep this list in step with the MCP server's resources (crates/verlato/src/mcp.rs).
+#
+# No `post-rule = "fallthrough"`: for a file outside every crate, falling through to iq-ci's own
+# rules ends in no match and the mark is lost (checked with iq-ci f547fb1: README.md then planned
+# no job).
+
+# The MCP server serves these files as resources, compiled in with include_str!.
+[[path-rule]]
+globs = [
+  "verlato.sample.json",
+  "README.md",
+  "AGENT.md",
+  "docs/technical/architecture.md",
+  ".github/copilot-instructions.md",
+  ".codex/skills/verlato/SKILL.md",
+]
+mark-changed = ["verlato"]
