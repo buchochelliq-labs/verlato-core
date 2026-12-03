@@ -1,0 +1,190 @@
+name: "rab: deploy a site"
+description: >-
+  Deploy one target of a site declared in rab.yml's `sites:`: build it (unless
+  `dir` is given), write the host's own files (Cloudflare's _headers), deploy,
+  and fetch the `verify` files back to compare their SHA-256 with the build.
+  Cloudflare: an assets-only Worker deployed with a pinned wrangler; the job
+  needs only `contents: read` and the environment's Cloudflare secrets.
+  GitHub Pages: actions/upload-pages-artifact and actions/deploy-pages; the job
+  needs `pages: write` and `id-token: write` (and `actions: read`, to wait for
+  the uploaded artifact to be listed), in the github-pages environment.
+inputs:
+  site:
+    description: The site's name in rab.yml.
+    required: true
+  target:
+    description: >-
+      The target's name in the site's `targets` (its `name`, else its `kind`:
+      cloudflare, github-pages).
+    required: true
+  dir:
+    description: >-
+      An already built directory to deploy (from the repository root). Empty:
+      run the site's `build` and deploy its `root`.
+    default: ""
+  verify:
+    description: '"false" to deploy without fetching the `verify` files back.'
+    default: "true"
+  cloudflare-api-token:
+    description: >-
+      Cloudflare targets: an API token with Workers Scripts: Edit (and Workers
+      Routes: Edit on the zone, for a custom domain). Pass a secret.
+    default: ""
+  cloudflare-account-id:
+    description: "Cloudflare targets: the account's ID."
+    default: ""
+outputs:
+  url:
+    description: The address the site is served at.
+    value: >-
+      ${{ steps.cloudflare.outputs.url || steps.pages1.outputs.page_url || steps.pages2.outputs.page_url
+      || steps.pages3.outputs.page_url }}
+runs:
+  using: composite
+  steps:
+    # release.py reads rab.yml with PyYAML.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: python3 -m pip install --quiet pyyaml
+    - id: kind
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        TARGET: ${{ inputs.target }}
+      run: python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site kind --site "$SITE" --target "$TARGET"
+    - id: built
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        if [ -n "$DIR" ]; then
+          [ -d "$DIR" ] || { echo "::error::dir $DIR is not a directory"; exit 1; }
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+        else
+          python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site build --site "$SITE"
+        fi
+
+    # Cloudflare: wrangler from package-lock.json (every package's integrity
+    # hash locked), installed into a temporary directory without install
+    # scripts, on Node 24. No cache, as in a release run.
+    - if: steps.kind.outputs.kind == 'cloudflare'
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: "24"
+        package-manager-cache: false
+    - id: wrangler
+      if: steps.kind.outputs.kind == 'cloudflare'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tools="$RUNNER_TEMP/rab-wrangler"
+        mkdir -p "$tools"
+        cp "$GITHUB_ACTION_PATH/package.json" "$GITHUB_ACTION_PATH/package-lock.json" "$tools/"
+        npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
+        echo "command=$tools/node_modules/.bin/wrangler" >> "$GITHUB_OUTPUT"
+    - id: cloudflare
+      if: steps.kind.outputs.kind == 'cloudflare'
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        TARGET: ${{ inputs.target }}
+        DIR: ${{ steps.built.outputs.dir }}
+        VERIFY: ${{ inputs.verify }}
+        RAB_WRANGLER: ${{ steps.wrangler.outputs.command }}
+        # The credentials reach wrangler through the environment only.
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+      run: |
+        set -euo pipefail
+        flags=(); [ "$VERIFY" = false ] && flags=(--no-verify)
+        python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site deploy --site "$SITE" --target "$TARGET" \
+          --dir "$DIR" "${flags[@]}"
+
+    # GitHub Pages: render (removes rab's files for other hosts), upload, deploy, verify.
+    - if: steps.kind.outputs.kind == 'github-pages'
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        TARGET: ${{ inputs.target }}
+        DIR: ${{ steps.built.outputs.dir }}
+      run: python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site render --site "$SITE" --target "$TARGET" --dir "$DIR"
+    - if: steps.kind.outputs.kind == 'github-pages'
+      uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      with:
+        path: ${{ steps.built.outputs.dir }}
+    # deploy-pages looks the artifact up by name moments after the upload, and
+    # GitHub's listing can lag an upload ("No artifacts named "github-pages"
+    # were found for this workflow run"). So wait until the run lists it (with
+    # `actions: read`; without it, say so and go on), then deploy. A deploy
+    # that still fails quickly, as that lookup does, is tried again: three
+    # attempts, 20 s then 30 s apart. One that fails after running a while got
+    # past the lookup and is not retried. (A composite action cannot retry an
+    # action step, hence three deploy steps.)
+    - id: artifact
+      if: steps.kind.outputs.kind == 'github-pages'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site wait-artifact --name github-pages
+        echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - id: pages1
+      if: steps.kind.outputs.kind == 'github-pages'
+      continue-on-error: true
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    - id: retry1
+      if: steps.kind.outputs.kind == 'github-pages' && steps.pages1.outcome == 'failure'
+      shell: bash
+      env:
+        STARTED: ${{ steps.artifact.outputs.started }}
+        PAUSE: "20"
+        ATTEMPT: "1"
+      run: |
+        set -euo pipefail
+        elapsed=$(( $(date +%s) - STARTED ))
+        if [ "$elapsed" -gt 120 ]; then
+          echo "::error::deploy-pages attempt $ATTEMPT failed after ${elapsed} s, past finding the artifact; not retried (its log is above)"
+          exit 1
+        fi
+        echo "::warning::deploy-pages attempt $ATTEMPT of 3 failed after ${elapsed} s (usually the artifact not yet listed); trying again in ${PAUSE} s"
+        sleep "$PAUSE"
+        echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - id: pages2
+      if: steps.kind.outputs.kind == 'github-pages' && steps.pages1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    - id: retry2
+      if: steps.kind.outputs.kind == 'github-pages' && steps.pages2.outcome == 'failure'
+      shell: bash
+      env:
+        STARTED: ${{ steps.retry1.outputs.started }}
+        PAUSE: "30"
+        ATTEMPT: "2"
+      run: |
+        set -euo pipefail
+        elapsed=$(( $(date +%s) - STARTED ))
+        if [ "$elapsed" -gt 120 ]; then
+          echo "::error::deploy-pages attempt $ATTEMPT failed after ${elapsed} s, past finding the artifact; not retried (its log is above)"
+          exit 1
+        fi
+        echo "::warning::deploy-pages attempt $ATTEMPT of 3 failed after ${elapsed} s (usually the artifact not yet listed); trying again in ${PAUSE} s"
+        sleep "$PAUSE"
+        echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - id: pages3
+      if: steps.kind.outputs.kind == 'github-pages' && steps.pages2.outcome == 'failure'
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    - if: steps.kind.outputs.kind == 'github-pages' && inputs.verify != 'false'
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        TARGET: ${{ inputs.target }}
+        DIR: ${{ steps.built.outputs.dir }}
+        URL: ${{ steps.pages1.outputs.page_url || steps.pages2.outputs.page_url || steps.pages3.outputs.page_url }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../scripts/release.py" site verify --site "$SITE" --target "$TARGET" \
+          --dir "$DIR" --url "$URL"

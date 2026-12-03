@@ -26,10 +26,18 @@ Commands (person):
     check       rab.yml matches every manifest, names no package twice,
                 lists each package after the listed packages it depends on,
                 and declares artifacts each registry can publish; and no
-                crates.io package has what `cargo publish` would refuse.
+                crates.io package has what `cargo publish` would refuse;
+                warns when Dependabot would scan the installed copy.
                 --offline, --publish-dry-run.
     sync        rewrite rab.yml's versions from the manifests.
-    status      each package: version, tag, and whether it is published.
+    pin --run ID
+                point each named ci-artifact at its artifact from successful
+                CI run ID, checked as the release run will check it, and
+                rewrite its `artifact:` and `sha256:` in rab.yml.
+                --package, --dry-run.
+    status      whether the installed copy is behind rab's latest release (and
+                which of its files differ; --offline skips it), then each
+                package: version, tag, and whether it is published.
     tag         tag the release and wait for it: an annotated record tag per
                 package due (which starts nothing), then the release tag,
                 which starts the one release run. --commit, --release, --dry-run.
@@ -74,14 +82,75 @@ Commands (the gate action, in CI):
                 its commit, the run, and each package's outcome, files and
                 registry URL. The workflow's last job writes it, always.
 
+Commands (sites: static sites deployed to hosts, from rab.yml's `sites:`):
+    site plan [--site S] [--target T]
+                what each target gets, as JSON: the host's rendered files
+                (Cloudflare's _headers) and config (the wrangler config).
+    site build --site S
+                run the site's `build`; print its directory.
+    site render --site S --target T --dir DIR
+                write the host's files into DIR, and a wrangler config to a
+                temporary directory (Cloudflare).
+    site deploy --site S --target T [--dir DIR] [--url URL] [--no-verify]
+                build (unless --dir), render, deploy and verify. Cloudflare
+                runs `wrangler deploy` with CLOUDFLARE_API_TOKEN and
+                CLOUDFLARE_ACCOUNT_ID from the environment; GitHub Pages
+                deploys from the deploy-site action.
+    site verify --site S --target T [--dir DIR] [--url URL]
+                fetch each `verify` file back and compare its SHA-256.
+
 Commands (installing):
     install     from a rab checkout, copy the kit into the repository you
                 are in: .github/rab/ (this script and the actions) and
                 .github/workflows/rab-build.yml, with a manifest of checksums;
-                and a starter release.yml if it has none. A repository with
-                the release-kit 1.x layout is migrated to the new names.
+                and a starter release.yml if it has none; and keeps
+                Dependabot off the copy (exclude-paths in .github/dependabot.yml,
+                or a minimal one). A repository with the release-kit 1.x
+                layout is migrated to the new names.
     vendored    the installed copy is unmodified (run it in CI): it changes
                 only by installing again.
+
+Commands (estate: packages of several repositories, from release.json):
+    estate check | repositories
+                validate the manifest; list its repositories (for an App token).
+    estate pin NAME --run ID
+                pin NAME to a passed release-branch CI run: its exact
+                artifacts, checked against GitHub's digest and the run's own
+                evidence. --dry-run.
+    estate plan what a release would do, read-only.
+    estate release --orchestrator-run URL
+                per pinned package, in order: tag it (annotated, ending
+                Release-Orchestrator: URL), dispatch its publish.yml with
+                every pin as an input, wait, and check its registry.
+                --package, --dry-run.
+    estate step print the release-mode step a package's publish.yml embeds;
+                --workflow FILE writes it into that workflow.
+                Every estate command but step takes --manifest (default
+                release.json at the repository root).
+
+Commands (signed indexes: rab.yml's `indexes:`, see docs/indexes.md):
+    index check the key chain (keys/keys-N.json and their rotation signatures)
+                and the committed index verify; expiry is reported.
+    index sign  build the index, set the next serial, `generated` and
+                `expires`, sign it with the key in RAB_MINISIGN_KEY (and
+                RAB_MINISIGN_PASSWORD), and verify it with the newest
+                generation's main key.
+    index verify [--live]
+                verify the committed index, or the one served at its `url:`.
+    index status
+                serial, signer, time to expiry and whether it is due.
+    index due [--force]
+                whether it needs signing now; writes `due` to GITHUB_OUTPUT.
+    index rotate --main-pub PUB [--backup-pub PUB] [--revoke-main]
+                write the next keys-N.json and print how to sign it offline.
+    index alert open, update or close one issue when the live index is within
+                `warn_before` of expiring or does not verify.
+    index cancel-stale
+                cancel this workflow's older runs still waiting for approval.
+    index deploy
+                deploy the sites the index names in `deploy:`.
+                Every index command but cancel-stale takes --name (needed when
+                rab.yml declares more than one index).
 
 Registries: github (GitHub Releases), crates.io, pypi, npm, vscode (Visual
 Studio Marketplace, and Open VSX with `open-vsx: true`). Artifact kinds:
@@ -109,6 +178,7 @@ import os
 import posixpath
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -120,7 +190,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
-VERSION = "2.1.1"
+VERSION = "2.4.2"
 CONFIG = "rab.yml"
 # release-kit 1.x's name for it: still read, with a warning, until rab 3.0.0.
 OLD_CONFIG = "release-kit.yml"
@@ -266,7 +336,7 @@ def parse_config(text):
         raise RuntimeError(f"release.py reads {CONFIG} with PyYAML: pip install pyyaml") from None
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"{CONFIG} must be a mapping with `packages:`")
+        raise ValueError(f"{CONFIG} must be a mapping with `packages:` (and/or `sites:`)")
     return data
 
 
@@ -274,6 +344,9 @@ def load(read):
     data = parse_config(read_config(read)[1])
     entries = data.get("packages") or []
     if not entries:
+        if data.get("sites"):
+            raise ValueError(f"{CONFIG} lists no packages, only sites: there is nothing to release "
+                             "(deploy the sites with `release.py site deploy`)")
         raise ValueError(f"{CONFIG} lists no packages")
     packages = []
     for entry in entries:
@@ -481,6 +554,16 @@ def manifest_info(read, package):
 
 def check(read):
     """Every way rab.yml can disagree with the repository, as messages."""
+    data = config_data(read)
+    extra = index_errors(data, read) if data else []
+    try:
+        data = parse_config(read_config(read)[1])
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError):
+        data = {}
+    site_problems = site_errors(data.get("sites")) if isinstance(data, dict) else []
+    if isinstance(data, dict) and not data.get("packages") and (data.get("sites") is not None
+                                                                 or data.get("indexes") is not None):
+        return extra + site_problems  # a repository that only signs indexes or deploys sites
     try:
         release = load(read)
     except (ValueError, tomllib.TOMLDecodeError, KeyError) as error:
@@ -523,7 +606,7 @@ def check(read):
             index = position.get((package.registry, dependency))
             if index is not None and index > position[(package.registry, package.name)]:
                 errors.append(f"{package.name} is listed before {dependency}, which it depends on")
-    return errors
+    return errors + extra + site_problems
 
 
 def sync(read=None, path=None):
@@ -658,8 +741,9 @@ KINDS = {
     "vsix": ({"vscode", "github"}, set(), {"dir", "test", "prepare"}),
     "command": ({"github", "pypi", "vscode"}, {"run", "outputs"}, {"os", "test", "prepare"}),
     # Promote the exact files a CI run already built and tested, instead of
-    # building them again: the artifact id and its SHA-256 are pinned.
-    "ci-artifact": ({"github", "pypi", "vscode"}, {"artifact", "sha256", "files"}, {"test"}),
+    # building them again: the artifact id and its SHA-256 are pinned. `name`
+    # (the Actions artifact's name, a glob) lets `pin` find it in a run.
+    "ci-artifact": ({"github", "pypi", "vscode"}, {"artifact", "sha256", "files"}, {"test", "name"}),
 }
 # Registries that publish from source need no artifacts; the others do.
 FROM_SOURCE = {"crates.io", "npm"}
@@ -729,6 +813,8 @@ def artifact_errors(package):
                 errors.append(f"{where}: sha256 is the artifact archive's SHA-256, 64 lowercase hex digits")
             if not (isinstance(artifact.get("files"), str) and artifact["files"].strip()):
                 errors.append(f"{where}: files is a glob of the archive members to publish")
+            if "name" in artifact and not (isinstance(artifact["name"], str) and artifact["name"].strip()):
+                errors.append(f"{where}: name is a glob of the CI artifact's name, for `pin`")
         if kind in ("rust-binary", "maturin"):
             for target, runner in targets_of(artifact):
                 if not runner:
@@ -787,7 +873,8 @@ def plan(selection, read=None, output=None):
             elif kind == "ci-artifact":
                 jobs.append({**base, "id": job_id(package.slug, kind, index), "kind": kind,
                              "os": "ubuntu-latest", "target": "", "artifact": artifact["artifact"],
-                             "sha256": artifact["sha256"], "files": artifact["files"], "test": test_of(artifact)})
+                             "sha256": artifact["sha256"], "files": artifact["files"],
+                             "name": artifact.get("name") or "", "test": test_of(artifact)})
     ids = [j["id"] for j in jobs]
     if len(ids) != len(set(ids)):
         raise ValueError("two artifacts plan the same build job; give them different targets")
@@ -1203,9 +1290,10 @@ def github_api(path, accept="application/vnd.github+json"):
     """(status, headers, body) of a GET on the GitHub API with the job's token,
     without following redirects: an artifact's /zip answers with a signed URL
     that must be fetched without the token."""
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or gh_token()
     if not token:
-        raise RuntimeError("ci-artifact needs GH_TOKEN (a token with actions: read) to read CI artifacts")
+        raise RuntimeError("ci-artifact needs GH_TOKEN (a token with actions: read) to read CI artifacts; "
+                           "at a terminal, `gh auth login` gives one")
     request = Request(f"https://api.github.com{path}", headers={
         "User-Agent": USER_AGENT, "Accept": accept, "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28"})
@@ -1214,6 +1302,14 @@ def github_api(path, accept="application/vnd.github+json"):
             return response.status, dict(response.headers), response.read()
     except HTTPError as error:
         return error.code, dict(error.headers or {}), error.read()
+
+
+def gh_token():
+    """The GitHub CLI's token, for a person running `pin` at a terminal, or ''."""
+    if not shutil.which("gh"):
+        return ""
+    result = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def download(url):
@@ -1258,6 +1354,8 @@ def promote(job, out, tagged=None):
         raise RuntimeError(f"{where} has expired; pin a newer run's artifact")
     if meta.get("digest") and meta["digest"] != f"sha256:{pinned}":
         raise RuntimeError(f"{where}: GitHub records {meta['digest']}, rab.yml pins sha256:{pinned}")
+    if job.get("name") and not fnmatch.fnmatchcase(meta.get("name") or "", job["name"]):
+        raise RuntimeError(f"{where} is named {meta.get('name')!r}, not {job['name']!r}: pin the right artifact")
     built = (meta.get("workflow_run") or {}).get("head_sha")
     if not built:
         raise RuntimeError(f"{where}: GitHub does not say which commit built it")
@@ -1270,38 +1368,180 @@ def promote(job, out, tagged=None):
         raise RuntimeError(f"{where} was built from {built[:12]}; since then {', '.join(other[:5])}"
                            f"{' and more' if len(other) > 5 else ''} changed: a release is one commit. "
                            f"Only {CONFIG} (the pin itself) may change after the build.")
-    status, headers, body = github_api(f"/repos/{repository()}/actions/artifacts/{ident}/zip")
-    location = {k.lower(): v for k, v in headers.items()}.get("location")
-    if status in (301, 302, 303, 307, 308) and location:
-        data = download(location)
-    elif status == 200:
-        data = body
-    else:
-        raise RuntimeError(f"{where}: download refused (HTTP {status})")
+    data = artifact_archive(ident, where)
     if hashlib.sha256(data).hexdigest() != pinned:
         raise RuntimeError(f"{where}: the archive's SHA-256 is {hashlib.sha256(data).hexdigest()}, "
                            f"rab.yml pins {pinned}")
-    version = pep440(job["version"]) if job["registry"] == "pypi" else job["version"]
     copied = []
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for info in archive.infolist():
-            name = info.filename
-            if info.is_dir() or not fnmatch.fnmatchcase(name, job["files"]):
-                continue
-            parts = PurePosixPath(name).parts
-            if name.startswith("/") or "\\" in name or ".." in parts:
-                raise RuntimeError(f"{where}: unsafe path {name!r} in the archive")
-            target = out / parts[-1]
-            if target.exists():
-                raise RuntimeError(f"{where}: two members are named {parts[-1]}")
-            if not version_in(parts[-1], version):
-                raise RuntimeError(f"{where}: {parts[-1]} is not version {version} of {job['package']}")
+        for info, base in release_members(archive, job, where):
+            target = out / base
             target.write_bytes(archive.read(info))
             copied.append(target)
-    if not copied:
-        raise RuntimeError(f"{where}: no member matches {job['files']!r}")
     print(f"promoted {where} ({built[:12]}): " + ", ".join(p.name for p in copied), flush=True)
     return copied
+
+
+def artifact_archive(ident, where):
+    """The bytes of CI artifact `ident`'s zip archive."""
+    status, headers, body = github_api(f"/repos/{repository()}/actions/artifacts/{ident}/zip")
+    location = {k.lower(): v for k, v in headers.items()}.get("location")
+    if status in (301, 302, 303, 307, 308) and location:
+        return download(location)
+    if status == 200:
+        return body
+    raise RuntimeError(f"{where}: download refused (HTTP {status})")
+
+
+def release_members(archive, job, where):
+    """[(member, file name)] of the archive's members `job["files"]` selects,
+    each a safe path whose name carries exactly the package's version; at
+    least one, and no two with the same name."""
+    version = pep440(job["version"]) if job["registry"] == "pypi" else job["version"]
+    chosen, names = [], set()
+    for info in archive.infolist():
+        name = info.filename
+        if info.is_dir() or not fnmatch.fnmatchcase(name, job["files"]):
+            continue
+        parts = PurePosixPath(name).parts
+        if name.startswith("/") or "\\" in name or ".." in parts:
+            raise RuntimeError(f"{where}: unsafe path {name!r} in the archive")
+        if parts[-1] in names:
+            raise RuntimeError(f"{where}: two members are named {parts[-1]}")
+        if not version_in(parts[-1], version):
+            raise RuntimeError(f"{where}: {parts[-1]} is not version {version} of {job['package']}")
+        names.add(parts[-1])
+        chosen.append((info, parts[-1]))
+    if not chosen:
+        raise RuntimeError(f"{where}: no member matches {job['files']!r}")
+    return chosen
+
+
+def ci_artifact_nodes(text):
+    """{(package index, artifact index): {"artifact": node, "sha256": node}} for
+    every ci-artifact in rab.yml's text: the YAML nodes of the values `pin`
+    rewrites, whose marks say where each is written."""
+    import yaml
+    def value(mapping, key):
+        return next((v for k, v in mapping.value if getattr(k, "value", None) == key), None)
+    root_node, found = yaml.compose(text), {}
+    packages = value(root_node, "packages") if isinstance(root_node, yaml.MappingNode) else None
+    for p_index, package in enumerate(getattr(packages, "value", None) or []):
+        artifacts = value(package, "artifacts") if isinstance(package, yaml.MappingNode) else None
+        for a_index, artifact in enumerate(getattr(artifacts, "value", None) or []):
+            if isinstance(artifact, yaml.MappingNode) and getattr(value(artifact, "kind"), "value", None) == "ci-artifact":
+                found[(p_index, a_index)] = {"artifact": value(artifact, "artifact"), "sha256": value(artifact, "sha256")}
+    return found
+
+
+def run_artifacts(run_id):
+    """Every artifact of CI run `run_id` in this repository."""
+    found, page = [], 1
+    while True:
+        status, _, body = github_api(f"/repos/{repository()}/actions/runs/{run_id}/artifacts?per_page=100&page={page}")
+        if status != 200:
+            raise RuntimeError(f"cannot list the artifacts of run {run_id} in {repository()} (HTTP {status})")
+        batch = json.loads(body).get("artifacts") or []
+        found += batch
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
+def pin(run_id, only=None, dry_run=False, path=None):
+    """Point each ci-artifact that has a `name` at the matching artifact of
+    CI run `run_id`, after checking it as the release run will: the run
+    succeeded, exactly one unexpired artifact matches, its archive's SHA-256 is
+    the digest GitHub records, and `files` selects members carrying exactly
+    the package's version. Rewrites only those `artifact:` and `sha256:`
+    values in rab.yml, keeping comments and layout (not with `dry_run`).
+    Returns what changed, then any warning about tagging HEAD."""
+    path = path or config_path()
+    text = path.read_text(encoding="utf-8")
+
+    def reading(name):
+        if name != path.name:
+            raise FileNotFoundError(name)
+        return text
+
+    release = load(reading)
+    if only and only not in {p.name for p in release.packages}:
+        raise ValueError(f"{CONFIG} lists no package {only!r}")
+    entries = [(p_index, a_index, package, artifact)
+               for p_index, package in enumerate(release.packages) if not only or package.name == only
+               for a_index, artifact in enumerate(package.artifacts) if artifact.get("kind") == "ci-artifact"]
+    unnamed = [f"{package.name}: artifact {a_index + 1}" for _, a_index, package, artifact in entries
+               if not artifact.get("name")]
+    entries = [entry for entry in entries if entry[3].get("name")]
+    if not entries:
+        raise ValueError("no ci-artifact " + (f"of {only} " if only else "") + "has a `name`: give each the CI "
+                         "artifact's name (a glob) so `pin` can find it in a run")
+    status, _, body = github_api(f"/repos/{repository()}/actions/runs/{run_id}")
+    if status != 200:
+        raise RuntimeError(f"run {run_id} not found in {repository()} (HTTP {status})")
+    run_meta = json.loads(body)
+    if (run_meta.get("status"), run_meta.get("conclusion")) != ("completed", "success"):
+        raise RuntimeError(f"run {run_id} is {run_meta.get('status')}/{run_meta.get('conclusion')}: "
+                           "pin only the artifacts of a successful run")
+    built = run_meta.get("head_sha") or ""
+    available = run_artifacts(run_id)
+    nodes = ci_artifact_nodes(text)
+    edits, lines = [], []
+    for p_index, a_index, package, artifact in entries:
+        where = f"{package.name}: artifact {a_index + 1} ({artifact['name']})"
+        matches = [a for a in available if fnmatch.fnmatchcase(a.get("name") or "", artifact["name"])]
+        live = [a for a in matches if not a.get("expired")]
+        if len(live) != 1:
+            names = ", ".join(sorted(a.get("name") or "?" for a in (live or matches))) or "nothing"
+            raise RuntimeError(f"{where}: run {run_id} has {len(live)} unexpired artifacts matching it "
+                               f"({names}); exactly one must match"
+                               + ("" if live or matches else
+                                  f". The run's artifacts: {', '.join(sorted(a.get('name') or '?' for a in available)) or 'none'}"))
+        chosen = live[0]
+        data = artifact_archive(chosen["id"], where)
+        digest = hashlib.sha256(data).hexdigest()
+        if chosen.get("digest") and chosen["digest"] != f"sha256:{digest}":
+            raise RuntimeError(f"{where}: GitHub records {chosen['digest']}, the archive is sha256:{digest}")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = [base for _, base in release_members(
+                archive, {"files": artifact["files"], "version": package.version,
+                          "registry": package.registry, "package": package.name}, where)]
+        node = nodes.get((p_index, a_index)) or {}
+        if not node.get("artifact") or not node.get("sha256"):
+            raise ValueError(f"{where}: write `artifact:` and `sha256:` in {CONFIG} (any placeholder) for pin "
+                             "to replace")
+        quote_mark = node["sha256"].style if node["sha256"].style in ("'", '"') else '"'
+        edits += [(node["artifact"], str(chosen["id"])), (node["sha256"], f"{quote_mark}{digest}{quote_mark}")]
+        same = (artifact.get("artifact"), artifact.get("sha256")) == (chosen["id"], digest)
+        lines.append(f"{where}: " + ("already pinned to " if same else f"{artifact.get('artifact')} -> ")
+                     + f"{chosen['id']} {chosen.get('name')} sha256 {digest[:12]} ({', '.join(members)})")
+    for edit_node, replacement in sorted(edits, key=lambda e: e[0].start_mark.index, reverse=True):
+        text = text[:edit_node.start_mark.index] + replacement + text[edit_node.end_mark.index:]
+    repinned = load(reading)
+    for p_index, a_index, package, artifact in entries:
+        again = repinned.packages[p_index].artifacts[a_index]
+        if not isinstance(again.get("artifact"), int) or not re.fullmatch(r"[0-9a-f]{64}", str(again.get("sha256"))):
+            raise RuntimeError(f"{package.name}: artifact {a_index + 1}: the rewritten {CONFIG} does not read back; "
+                               "nothing was written")
+    lines.insert(0, f"run {run_id} ({run_meta.get('event')} on {run_meta.get('head_branch')}, "
+                    f"built from {built[:12]}):")
+    for name in unnamed:
+        lines.append(f"warning: {name} has no `name`, so pin left it as it was")
+    try:
+        head = git("rev-parse", "HEAD")
+        relation, changed = changes_since(built, head)
+        other = [name for name in changed if name not in (CONFIG, OLD_CONFIG)]
+        if relation not in ("identical", "ahead") or other:
+            lines.append(f"warning: tagging HEAD ({head[:12]}) would be refused: it "
+                         + (f"does not descend from {built[:12]} ({relation})" if relation not in ("identical", "ahead")
+                            else f"changes {', '.join(other[:5])}{' and more' if len(other) > 5 else ''} since "
+                                 f"{built[:12]}")
+                         + f". Tag a commit that adds only this pin to {built[:12]}.")
+    except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
+        lines.append(f"warning: could not compare HEAD with {built[:12]}: {error}")
+    if not dry_run:
+        path.write_text(text, encoding="utf-8")
+    return lines
 
 
 def build(job, out=Path("dist")):
@@ -2514,7 +2754,10 @@ def without_tests(source):
 def embed_problems(name, crate_dir, packaged):
     """Files the crate's sources embed (include_str!, include_bytes!,
     include!) that its package does not carry: a package holds only its
-    crate directory, so an embed from elsewhere fails `cargo publish`."""
+    crate directory, so an embed from elsewhere fails `cargo publish`.
+    `cargo package --list` prints paths with the platform's separator
+    (`src\\main.rs` on Windows); they are compared as POSIX paths."""
+    packaged = [file.replace("\\", "/") for file in packaged]
     problems, carried = [], set(packaged)
     for file in sorted(packaged):
         if not file.endswith(".rs") or file.startswith(NOT_BUILT):
@@ -2693,7 +2936,7 @@ def crates_io_readiness(release, base, only=None, fetch=None, cargo=None, repo=N
             if not problems:   # else most likely one of them
                 problems.append(f"{package.name}: `cargo package --list` fails: {cargo_failure(result)}")
         else:
-            problems.extend(embed_problems(package.name, crate_dir, result.stdout.split()))
+            problems.extend(embed_problems(package.name, crate_dir, result.stdout.splitlines()))
         errors.extend(problems)
     if only is None:
         declared = declared_crates(release, base, found)
@@ -2735,6 +2978,742 @@ def publish_dry_run(release, base, runner=None):
 
 
 # ---------------------------------------------------------------------------
+# Sites: static sites a repository deploys (rab.yml's `sites:`), each to one
+# or more hosts. The descriptor is host-neutral; each host kind is one class
+# in SITE_HOSTS that checks its target's fields, renders the host's own files
+# (Cloudflare's `_headers`), deploys, and says where the site is served.
+
+SITE_KEYS = {"name", "root", "build", "cache", "headers", "verify", "targets"}
+SITE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+# A path pattern: from the site's root, with at most one `*`, which matches
+# any characters, `/` included (as Cloudflare's splat does). No `:placeholder`,
+# query or fragment: every host must be able to read it the same way.
+SITE_PATH = re.compile(r"/[A-Za-z0-9._~!$&'()+,;=@%/*-]*")
+HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# A key that names a credential, anywhere under `sites:` (header names too).
+KEPT_OUT_KEY = re.compile(r"token|secret|passw|api[_-]?key|credential|private[_-]?key|account[_-]?id|"
+                        r"authorization|cookie", re.I)
+# Written at the top of every file rab renders into a built directory, so a
+# render can tell its own files (which it replaces) from the site's (which it
+# refuses to overwrite).
+RENDERED = "# Written by rab (release.py site render) from rab.yml; do not edit."
+RENDERED_FILES = ("_headers",)  # every name a host renders: rab's own copies are removed for other hosts
+# The deploy-site action installs wrangler from deploy-site/package-lock.json
+# and passes it in RAB_WRANGLER; `npx wrangler@WRANGLER_VERSION` (the same
+# version, a test checks) is for running `site deploy` by hand.
+WRANGLER_VERSION = "4.169.1"
+WRANGLER_ENV = "RAB_WRANGLER"  # the wrangler command to run instead (the action's locked install, tests)
+# The Workers runtime date the Worker is deployed with: it only serves static
+# assets, so the date changes nothing it does; moved with WRANGLER_VERSION.
+COMPATIBILITY_DATE = "2026-11-01"
+CLOUDFLARE_ENV = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+# Fields every target takes, whatever its kind.
+TARGET_KEYS = {"kind", "name", "verify_timeout"}
+VERIFY_TIMEOUT_MAX = 1800  # seconds: half an hour is the longest a target may ask `verify` to wait
+# The artifact actions/upload-pages-artifact uploads and actions/deploy-pages
+# deploys (both actions' default name).
+PAGES_ARTIFACT = "github-pages"
+
+
+@dataclass(frozen=True)
+class Site:
+    name: str
+    root: str
+    build: str = ""
+    cache: tuple = ()
+    headers: tuple = ()
+    verify: tuple = ()
+    targets: tuple = ()
+
+    def target(self, name):
+        for target in self.targets:
+            if target_name(target) == name:
+                return target
+        names = ", ".join(target_name(t) for t in self.targets)
+        raise ValueError(f"site {self.name} has no target {name!r} (its targets: {names})")
+
+
+def target_name(target):
+    return target.get("name") or target.get("kind")
+
+
+def pattern_regex(pattern):
+    return re.compile(re.escape(pattern).replace(r"\*", ".*"))
+
+
+def patterns_overlap(first, second):
+    """Whether some path matches both patterns (each with at most one `*`)."""
+    if "*" not in first or "*" not in second:
+        literal, other = (first, second) if "*" not in first else (second, first)
+        return bool(pattern_regex(other).fullmatch(literal))
+    head1, tail1 = first.split("*")
+    head2, tail2 = second.split("*")
+    return (head1.startswith(head2) or head2.startswith(head1)) and (tail1.endswith(tail2) or tail2.endswith(tail1))
+
+
+def cache_control(entry):
+    """A `cache:` entry as a Cache-Control value."""
+    if entry["max_age"] == 0:
+        return "public, max-age=0, must-revalidate"
+    return f"public, max-age={entry['max_age']}" + (", immutable" if entry.get("immutable") else "")
+
+
+def header_rules(site):
+    """[(path pattern, {header: value})] from `cache` and `headers`, in the
+    order the patterns first appear. `check` has made sure no two rules that
+    can match one path set the same header, so the order changes nothing."""
+    rules = {}
+    for entry in site.cache:
+        rules.setdefault(entry["path"], {})["Cache-Control"] = cache_control(entry)
+    for entry in site.headers:
+        rules.setdefault(entry["path"], {}).update(entry["set"])
+    return list(rules.items())
+
+
+def headers_file(site):
+    """Cloudflare's `_headers` for the site, or '' when it sets no header."""
+    rules = header_rules(site)
+    if not rules:
+        return ""
+    lines = [RENDERED]
+    for path, values in rules:
+        lines += ["", path] + [f"  {name}: {value}" for name, value in values.items()]
+    return "\n".join(lines) + "\n"
+
+
+class SiteHost:
+    """One kind of host. To add one (Fastly, S3, Bunny, ...), subclass this,
+    list its target fields, and add it to SITE_HOSTS: the descriptor, `check`,
+    `site plan|render|deploy|verify` and the deploy-site action take it from
+    there. See docs/sites.md, "Adding a host"."""
+
+    kind = ""
+    required = frozenset()    # target fields besides `kind` (and the optional `name`)
+    optional = frozenset()
+    applies_headers = True    # whether the host serves `cache` and `headers`
+    # How long `verify` waits for the host to serve a new deploy: the first
+    # retry `verify_delay` seconds after the first fetch, each later wait twice
+    # the one before up to `verify_max_delay`, `verify_timeout` seconds in all.
+    # A target's own `verify_timeout` replaces the default.
+    verify_timeout = 60
+    verify_delay = 6
+    verify_max_delay = 6
+
+    def target_errors(self, where, target):
+        """What is wrong with this target's own fields, as messages."""
+        return []
+
+    def files(self, site, target):
+        """{name: text}: the files the host reads from the built directory."""
+        return {}
+
+    def plan(self, site, target, directory):
+        """What `site plan` shows beyond the files: the host's own config."""
+        return {}
+
+    def deploy(self, site, target, directory):
+        """Deploy `directory`; returns the URL the site is served at."""
+        raise NotImplementedError
+
+    def url(self, site, target):
+        """The URL the site is served at, when it is known without deploying."""
+        return None
+
+
+class Cloudflare(SiteHost):
+    """Cloudflare Workers static assets: an assets-only Worker named `project`,
+    deployed with `wrangler deploy`, on `domain` as a Custom Domain when given
+    (else on its workers.dev URL). `_headers` carries `cache` and `headers`."""
+
+    kind = "cloudflare"
+    required = frozenset({"project"})
+    optional = frozenset({"domain"})
+
+    def target_errors(self, where, target):
+        errors = []
+        project = target.get("project")
+        if "project" in target and not (isinstance(project, str) and len(project) <= 63
+                                        and re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", project)):
+            errors.append(f"{where}: project is a Worker name: lowercase letters, digits and dashes, "
+                          "at most 63 characters")
+        domain = target.get("domain")
+        if "domain" in target and not (isinstance(domain, str) and re.fullmatch(
+                r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", domain)):
+            errors.append(f"{where}: domain is a host name, e.g. docs.example.com (no scheme, path or port)")
+        return errors
+
+    def files(self, site, target):
+        # wrangler reads `_headers` from the assets directory and does not
+        # upload it as an asset.
+        headers = headers_file(site)
+        return {"_headers": headers} if headers else {}
+
+    def wrangler_config(self, site, target, directory):
+        config = {
+            "name": target["project"],
+            "compatibility_date": COMPATIBILITY_DATE,
+            "assets": {"directory": str(Path(directory).resolve()), "html_handling": "auto-trailing-slash",
+                       "not_found_handling": "404-page"},
+            "workers_dev": not target.get("domain"),
+            "preview_urls": False,
+        }
+        if target.get("domain"):
+            config["routes"] = [{"pattern": target["domain"], "custom_domain": True}]
+        return config
+
+    def command(self, config_path):
+        override = os.environ.get(WRANGLER_ENV)
+        wrangler = shlex.split(override) if override else ["npx", "--yes", f"wrangler@{WRANGLER_VERSION}"]
+        return [*wrangler, "deploy", "--config", str(config_path)]
+
+    def plan(self, site, target, directory):
+        return {"wrangler": self.wrangler_config(site, target, directory),
+                "command": self.command("<temporary>/wrangler.json")}
+
+    def deploy(self, site, target, directory):
+        missing = [name for name in CLOUDFLARE_ENV if not os.environ.get(name)]
+        if missing:
+            raise RuntimeError(f"site {site.name}: set {' and '.join(missing)} in the environment to deploy to "
+                               "Cloudflare (from the environment's secrets; never in rab.yml)")
+        with tempfile.TemporaryDirectory(prefix="rab-wrangler-") as temporary:
+            config_path = Path(temporary) / "wrangler.json"
+            config_path.write_text(json.dumps(self.wrangler_config(site, target, directory), indent=2) + "\n",
+                                   encoding="utf-8")
+            command = self.command(config_path)
+            print(f"$ {' '.join(command)}", flush=True)
+            # The credentials reach wrangler through the environment only.
+            result = subprocess.run(command, cwd=temporary, env=dict(os.environ), text=True, encoding="utf-8",
+                                    errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(result.stdout, end="", flush=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"site {site.name}: wrangler deploy failed (exit {result.returncode}); "
+                               "its output is above")
+        if target.get("domain"):
+            return f"https://{target['domain']}/"
+        found = re.search(r"https://[A-Za-z0-9.-]+\.workers\.dev\b", result.stdout)
+        if not found:
+            raise RuntimeError(f"site {site.name}: wrangler reported no workers.dev URL to verify against; "
+                               "give the target a domain, or check the Worker's workers.dev route")
+        return found[0] + "/"
+
+    def url(self, site, target):
+        return f"https://{target['domain']}/" if target.get("domain") else None
+
+
+class GitHubPages(SiteHost):
+    """GitHub Pages, from a workflow: actions/upload-pages-artifact and
+    actions/deploy-pages (the deploy-site action). Pages sets its own
+    Cache-Control and takes no `_headers`: `cache` and `headers` are ignored."""
+
+    kind = "github-pages"
+    optional = frozenset({"url"})
+    applies_headers = False
+    # Pages can take many minutes to switch to a new deploy after
+    # deploy-pages reports success: rs-rich-cli's docs served the old
+    # index.html for more than five (runs 46933297752 and 46935629640, each
+    # past the cache-busting query, where the CDN reported a miss) and the new
+    # one within fifteen. Wait up to fifteen, backing off to 30 s between tries.
+    verify_timeout = 900
+    verify_delay = 5
+    verify_max_delay = 30
+
+    def target_errors(self, where, target):
+        url = target.get("url")
+        if "url" in target and not (isinstance(url, str) and re.fullmatch(r"https://[^\s/?#]+(/[^\s?#]*)?", url)):
+            return [f"{where}: url is the site's https:// address, e.g. https://docs.example.com/"]
+        return []
+
+    def deploy(self, site, target, directory):
+        raise RuntimeError(f"site {site.name}: GitHub Pages deploys from a workflow, with an OIDC token: use the "
+                           "deploy-site action (it uploads the directory with actions/upload-pages-artifact, "
+                           "deploys it with actions/deploy-pages, then runs `site verify`)")
+
+    def url(self, site, target):
+        if target.get("url"):
+            return target["url"].rstrip("/") + "/"
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        if "/" not in repo:
+            return None
+        owner, name = repo.split("/", 1)
+        if name.lower() == f"{owner.lower()}.github.io":
+            return f"https://{owner.lower()}.github.io/"
+        return f"https://{owner.lower()}.github.io/{name}/"
+
+
+SITE_HOSTS = {host.kind: host for host in (Cloudflare(), GitHubPages())}
+
+
+def keys_kept_out(value, where):
+    """Keys under `sites:` that name a credential, as messages.
+
+    The messages name the key and where it is, never its value. (Named so
+    that code scanning's clear-text-logging rule, which treats whatever a
+    function called like a secret returns as one, does not flag `check`.)"""
+    found = []
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if isinstance(key, str) and KEPT_OUT_KEY.search(key):
+                found.append(f"{where}: {key} looks like a credential; credentials come from the environment "
+                             f"(for Cloudflare, {' and '.join(CLOUDFLARE_ENV)}), never from {CONFIG}")
+            found += keys_kept_out(inner, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, inner in enumerate(value):
+            found += keys_kept_out(inner, f"{where}[{index}]")
+    return found
+
+
+def path_errors(where, path):
+    if not isinstance(path, str) or not SITE_PATH.fullmatch(path):
+        return [f"{where}: path {path!r} is a pattern from the site's root, e.g. /index.json or /packages/*.json "
+                "(letters, digits, ./_-~ and at most one *)"]
+    if path.count("*") > 1:
+        return [f"{where}: path {path} has more than one *; a host matches one"]
+    return []
+
+
+def site_errors(entries):
+    """Every way `sites:` can be wrong, as messages."""
+    if entries is None:
+        return []
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return ["sites must be a list of mappings (name, root, targets)"]
+    errors = keys_kept_out(entries, "sites")
+    if errors:
+        return errors
+    seen = set()
+    for index, entry in enumerate(entries):
+        name = entry.get("name")
+        where = f"site {name}" if isinstance(name, str) else f"sites[{index}]"
+        if not (isinstance(name, str) and SITE_NAME.fullmatch(name)):
+            errors.append(f"{where}: name is lowercase letters, digits, - and _ (e.g. docs)")
+        elif name in seen:
+            errors.append(f"{where}: listed twice")
+        seen.add(name)
+        if unknown := entry.keys() - SITE_KEYS:
+            errors.append(f"{where}: does not take {', '.join(sorted(map(str, unknown)))}")
+        site_root = entry.get("root")
+        if not isinstance(site_root, str) or not site_root.strip():
+            errors.append(f"{where}: root is the built directory, from the repository root (e.g. _site)")
+        elif PurePosixPath(site_root).is_absolute() or ".." in PurePosixPath(site_root).parts:
+            errors.append(f"{where}: root {site_root} must be inside the repository (a relative path, no ..)")
+        elif PurePosixPath(site_root) == PurePosixPath("."):
+            errors.append(f"{where}: root is the built directory, not the repository itself")
+        if "build" in entry and not (isinstance(entry["build"], str) and entry["build"].strip()):
+            errors.append(f"{where}: build is a bash command that writes the site into its root")
+        cache = entry.get("cache") or []
+        if not isinstance(cache, list) or not all(isinstance(c, dict) for c in cache):
+            errors.append(f"{where}: cache is a list of {{path, max_age, immutable}}")
+            cache = []
+        for rule in cache:
+            if unknown := rule.keys() - {"path", "max_age", "immutable"}:
+                errors.append(f"{where}: a cache rule does not take {', '.join(sorted(map(str, unknown)))}")
+            errors += path_errors(where, rule.get("path"))
+            age = rule.get("max_age")
+            if isinstance(age, bool) or not isinstance(age, int) or not 0 <= age <= 31536000:
+                errors.append(f"{where}: cache for {rule.get('path')}: max_age is whole seconds, 0 to 31536000 "
+                              "(a year)")
+            if "immutable" in rule and not isinstance(rule["immutable"], bool):
+                errors.append(f"{where}: cache for {rule.get('path')}: immutable is true or false")
+            if rule.get("immutable") and age == 0:
+                errors.append(f"{where}: cache for {rule.get('path')}: immutable needs a max_age")
+        headers = entry.get("headers") or []
+        if not isinstance(headers, list) or not all(isinstance(h, dict) for h in headers):
+            errors.append(f"{where}: headers is a list of {{path, set: {{Header: value}}}}")
+            headers = []
+        for rule in headers:
+            if unknown := rule.keys() - {"path", "set"}:
+                errors.append(f"{where}: a headers rule does not take {', '.join(sorted(map(str, unknown)))}")
+            errors += path_errors(where, rule.get("path"))
+            values = rule.get("set")
+            if not isinstance(values, dict) or not values:
+                errors.append(f"{where}: headers for {rule.get('path')}: set is a mapping of header to value")
+                continue
+            for header, value in values.items():
+                if not (isinstance(header, str) and HEADER_NAME.fullmatch(header)):
+                    errors.append(f"{where}: {header!r} is not a header name")
+                elif header.lower() == "cache-control":
+                    errors.append(f"{where}: set Cache-Control with `cache:`, not `headers:`")
+                if not isinstance(value, str) or not value.strip() or re.search(r"[\x00-\x1f\x7f]", value):
+                    errors.append(f"{where}: {header}'s value is one line of text (quote it)")
+        # Hosts add up the headers of every rule that matches a path (Cloudflare
+        # joins two values of one header with a comma): refuse two rules that
+        # can match one path and set the same header.
+        sets = [(r["path"], "cache-control") for r in cache if isinstance(r.get("path"), str)]
+        sets += [(r["path"], h.lower()) for r in headers if isinstance(r.get("path"), str)
+                 and isinstance(r.get("set"), dict) for h in r["set"] if isinstance(h, str)]
+        for i, (path, header) in enumerate(sets):
+            for other, other_header in sets[i + 1:]:
+                if header == other_header and patterns_overlap(path, other):
+                    label = "cache" if header == "cache-control" else header
+                    errors.append(f"{where}: {path} and {other} can match the same path and both set {label}; "
+                                  "make the patterns disjoint (hosts add the two together)")
+        verify = entry.get("verify") or []
+        if not isinstance(verify, list) or not all(isinstance(v, str) for v in verify):
+            errors.append(f"{where}: verify is a list of files in the built directory, e.g. [index.html]")
+        else:
+            for file in verify:
+                pure = PurePosixPath(file)
+                if not file or pure.is_absolute() or ".." in pure.parts or "*" in file or file.endswith("/"):
+                    errors.append(f"{where}: verify {file!r} is a file's path inside the built directory "
+                                  "(e.g. index.json)")
+        targets = entry.get("targets")
+        if not isinstance(targets, list) or not targets or not all(isinstance(t, dict) for t in targets):
+            errors.append(f"{where}: targets is a list of hosts, e.g. [{{kind: github-pages}}]")
+            continue
+        names = set()
+        for target in targets:
+            kind = target.get("kind")
+            label = f"{where} target {target_name(target)}"
+            host = SITE_HOSTS.get(kind)
+            if host is None:
+                errors.append(f"{where}: unknown target kind {kind!r} (use {', '.join(SITE_HOSTS)})")
+                continue
+            tname = target_name(target)
+            if not (isinstance(tname, str) and SITE_NAME.fullmatch(tname)):
+                errors.append(f"{label}: name is lowercase letters, digits, - and _")
+            elif tname in names:
+                errors.append(f"{where}: two targets are named {tname}; give one a `name:`")
+            names.add(tname)
+            if missing := host.required - target.keys():
+                errors.append(f"{label}: {kind} needs {', '.join(sorted(missing))}")
+            if unknown := target.keys() - host.required - host.optional - TARGET_KEYS:
+                errors.append(f"{label}: {kind} does not take {', '.join(sorted(map(str, unknown)))}")
+            timeout = target.get("verify_timeout")
+            if "verify_timeout" in target and (isinstance(timeout, bool) or not isinstance(timeout, int)
+                                               or not 0 <= timeout <= VERIFY_TIMEOUT_MAX):
+                errors.append(f"{label}: verify_timeout is how long `verify` waits for the host to serve the "
+                              f"deploy, in whole seconds, 0 to {VERIFY_TIMEOUT_MAX} ({kind}'s default: "
+                              f"{host.verify_timeout})")
+            errors += host.target_errors(label, target)
+    return errors
+
+
+def site_entries(read):
+    """The raw `sites:` of rab.yml, or None."""
+    return parse_config(read_config(read)[1]).get("sites")
+
+
+def load_sites(read):
+    entries = site_entries(read)
+    if errors := site_errors(entries):
+        raise ValueError("\n".join(errors))
+    return [Site(e["name"], e["root"].rstrip("/"), e.get("build", ""), tuple(e.get("cache") or ()),
+                 tuple(e.get("headers") or ()), tuple(e.get("verify") or ()), tuple(e["targets"]))
+            for e in entries or []]
+
+
+def find_site(read, name):
+    sites = load_sites(read)
+    if not sites:
+        raise ValueError(f"{CONFIG} declares no sites")
+    for site in sites:
+        if site.name == name:
+            return site
+    raise ValueError(f"{CONFIG} has no site {name!r} (its sites: {', '.join(s.name for s in sites)})")
+
+
+def site_plan(read, base, only_site=None, only_target=None):
+    """What each target of each site gets, as JSON-ready data."""
+    sites = load_sites(read)
+    if only_site:
+        sites = [find_site(read, only_site)]
+    plans = []
+    for site in sites:
+        targets = [site.target(only_target)] if only_target else list(site.targets)
+        directory = Path(base) / site.root
+        entry = {"name": site.name, "root": site.root, "build": site.build or None, "verify": list(site.verify),
+                 "targets": []}
+        for target in targets:
+            host = SITE_HOSTS[target["kind"]]
+            entry["targets"].append({
+                "name": target_name(target), "kind": host.kind, "url": host.url(site, target),
+                "verify_timeout": target.get("verify_timeout", host.verify_timeout),
+                "files": host.files(site, target),
+                "ignored": [] if host.applies_headers else [k for k in ("cache", "headers") if getattr(site, k)],
+                **host.plan(site, target, directory)})
+        plans.append(entry)
+    return {"sites": plans}
+
+
+def build_site(site, base):
+    """Run the site's `build` (if any); returns its built directory."""
+    directory = Path(base) / site.root
+    if site.build:
+        run(site.build, cwd=base, env={"SITE": site.name, "OUT": str(directory.resolve())}, shell=True)
+    if not directory.is_dir():
+        raise RuntimeError(f"site {site.name}: {site.root} is not a directory"
+                           + ("" if site.build else " (build it first, or give the site a `build`, or pass --dir)"))
+    return directory
+
+
+def render_site(site, target, directory):
+    """Write the host's files into the built directory; returns their names.
+    A file of the same name that rab did not write is refused, not replaced.
+    Every host renders before it uploads (`deploy`, and the action's GitHub
+    Pages steps), so a build missing a `verify` file is refused here, before
+    anything is deployed, not after the live site was replaced."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise RuntimeError(f"site {site.name}: {directory} is not a directory")
+    for file in site.verify:
+        if not (directory / file).is_file():
+            raise RuntimeError(f"site {site.name}: verify names {file}, which {directory} does not have")
+    host = SITE_HOSTS[target["kind"]]
+    files = host.files(site, target)
+    for name in RENDERED_FILES:
+        existing = directory / name
+        if existing.is_file() and not existing.read_text(encoding="utf-8", errors="replace").startswith(RENDERED):
+            if name in files:
+                raise RuntimeError(f"site {site.name}: {existing} is the site's own, not rab's; declare its rules "
+                                   f"in {CONFIG} (cache, headers) and stop writing it, or deploy it another way")
+        elif existing.is_file() and name not in files:
+            existing.unlink()  # rab's file for another host: this one would serve it as a page
+    for name, text in files.items():
+        (directory / name).write_text(text, encoding="utf-8")
+    return sorted(files)
+
+
+def site_fetch(url):
+    """(status, body) of a GET, with no cache in between."""
+    request = Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            return response.status, response.read()
+    except HTTPError as error:
+        return error.code, b""
+    except URLError as error:
+        return 0, str(error.reason).encode()
+
+
+def verify_waits(timeout, delay, max_delay):
+    """The pauses between `verify`'s tries: `delay` first, each later one
+    twice the one before up to `max_delay`, the last cut short so they add up
+    to `timeout` exactly. A timeout of 0 is a single try."""
+    waits, total = [], 0
+    while total < timeout:
+        wait = min(delay, max_delay, timeout - total)
+        waits.append(wait)
+        total += wait
+        delay *= 2
+    return waits
+
+
+def target_verify_waits(target):
+    """`verify_waits` for a target: its host's schedule, over the target's
+    own `verify_timeout` when it has one."""
+    host = SITE_HOSTS[target["kind"]]
+    return verify_waits(target.get("verify_timeout", host.verify_timeout), host.verify_delay,
+                        host.verify_max_delay)
+
+
+def verify_site(site, directory, base_url, fetch=site_fetch, waits=None, sleep=time.sleep, progress=None):
+    """Fetch each `verify` file back from `base_url` and compare its SHA-256
+    with the built file's, retrying after each of `waits` (seconds; default:
+    about a minute, 6 s apart) while the host catches up. `progress` gets a
+    line before each wait. Returns the lines to print; raises when a file
+    still differs once the waits are spent."""
+    directory = Path(directory)
+    waits = verify_waits(60, 6, 6) if waits is None else list(waits)
+    want = {}
+    for file in site.verify:
+        local = directory / file
+        if not local.is_file():
+            raise RuntimeError(f"site {site.name}: verify names {file}, which the built directory "
+                               f"{directory} does not have")
+        want[file] = digest(local)
+    if not want:
+        return [f"site {site.name}: nothing to verify (no `verify:` files)"]
+    base = base_url.rstrip("/") + "/"
+    pending, problems, lines = dict(want), {}, []
+    tries = len(waits) + 1
+    for attempt in range(tries):
+        bust = f"rab-verify={int(time.time())}-{attempt}"
+        for file in list(pending):
+            url = base + quote(file) + "?" + bust
+            status, body = fetch(url)
+            served = hashlib.sha256(body).hexdigest() if status == 200 else None
+            if served == pending[file]:
+                lines.append(f"{base}{file}: sha256 {served} matches the build")
+                del pending[file]
+                problems.pop(file, None)
+            else:
+                problems[file] = (f"HTTP {status}" if status != 200 else f"served sha256 {served}") \
+                    + f", built {pending[file]}"
+        if not pending:
+            return lines
+        if attempt < len(waits):
+            if progress:
+                progress(f"{base}: {', '.join(sorted(pending))} not yet as built (try {attempt + 1} of {tries}); "
+                         f"trying again in {waits[attempt]} s")
+            sleep(waits[attempt])
+    raise RuntimeError(f"site {site.name}: {base} does not serve what was built, after {tries} tries over "
+                       f"{sum(waits)} s:\n"
+                       + "\n".join(f"  {file}: {problem}" for file, problem in sorted(problems.items()))
+                       + "\n(a host that is slow to switch to a new deploy needs a longer `verify_timeout` "
+                       f"on the target, at most {VERIFY_TIMEOUT_MAX} s)")
+
+
+def artifacts_fetch(url, timeout=30):
+    """(status, JSON or None) of a GET on the GitHub API, with GITHUB_TOKEN
+    (or GH_TOKEN) when set. Any failure to get an answer, a stalled response
+    included, is (0, None): the caller's check is best effort."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token := os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+            return response.status, json.loads(response.read())
+    except HTTPError as error:
+        return error.code, None
+    except (OSError, ValueError):  # URLError, TimeoutError, a reset connection, a body that is not JSON
+        return 0, None
+
+
+def wait_for_artifact(name, repository, run_id, api="https://api.github.com", fetch=artifacts_fetch,
+                      timeout=120, delay=5, sleep=time.sleep, clock=time.monotonic):
+    """Wait until the workflow run lists the artifact `name`, so that
+    deploy-pages, which looks it up right after upload-pages-artifact, finds
+    it (GitHub's listing can lag an upload by seconds). Returns (listed,
+    message). Best effort: a token that cannot list artifacts, or a listing
+    that stays empty, is reported and the deploy goes ahead. `timeout` bounds
+    the whole wait, requests included: each request gets at most what is left
+    of it, so a slow API cannot hold the deploy back longer."""
+    url = (f"{api.rstrip('/')}/repos/{repository}/actions/runs/{quote(str(run_id))}/artifacts"
+           f"?name={quote(name)}&per_page=100")
+    start = clock()
+
+    def left():
+        return timeout - (clock() - start)
+
+    while True:
+        status, data = fetch(url, timeout=max(1, min(30, left())))
+        waited = round(clock() - start)
+        if status in (401, 403, 404):
+            return False, (f"cannot list run {run_id}'s artifacts (HTTP {status}; the job needs `actions: read`): "
+                           f"deploying without waiting for {name}")
+        artifacts = data.get("artifacts", []) if status == 200 and isinstance(data, dict) else []
+        if any(a.get("name") == name and not a.get("expired") for a in artifacts if isinstance(a, dict)):
+            return True, f"run {run_id} lists artifact {name}" + (f" (after {waited} s)" if waited else "")
+        if left() <= 0:
+            problem = f"HTTP {status}" if status != 200 else "not listed"
+            return False, f"artifact {name}: {problem} after {waited} s; deploying anyway"
+        sleep(min(delay, left()))
+
+
+def deploy_site(site, target, base, directory=None, url=None, verify=True):
+    """Build (when no directory is given), render, deploy and verify one target.
+    Returns the URL the site is served at."""
+    host = SITE_HOSTS[target["kind"]]
+    directory = Path(directory) if directory else build_site(site, base)
+    render_site(site, target, directory)  # checks the directory and its verify files first
+    served = host.deploy(site, target, directory)
+    if verify:
+        for line in verify_site(site, directory, url or served, waits=target_verify_waits(target),
+                                progress=lambda line: print(line, flush=True)):
+            print(line, flush=True)
+    return url or served
+
+
+def site_command(args):
+    """`release.py site plan|build|render|deploy|verify`."""
+    read, base = files_on_disk(), root()
+    if args.site_command == "plan":
+        print(json.dumps(site_plan(read, base, args.site, args.target), indent=2))
+        return
+    if args.site_command == "wait-artifact":
+        missing = [name for name in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID") if not os.environ.get(name)]
+        if missing:
+            raise ValueError(f"site wait-artifact runs in a workflow: {' and '.join(missing)} not set")
+        listed, message = wait_for_artifact(args.name, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
+                                            os.environ.get("GITHUB_API_URL") or "https://api.github.com",
+                                            timeout=args.timeout)
+        print(message if listed else f"::warning::{message}")
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"listed={str(listed).lower()}\n")
+        return
+    site = find_site(read, args.site)
+    if args.site_command == "build":
+        directory = build_site(site, base)
+        print(directory)
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"dir={directory}\n")
+        return
+    target = site.target(args.target)
+    host = SITE_HOSTS[target["kind"]]
+    if args.site_command == "kind":
+        print(host.kind)
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"kind={host.kind}\n")
+        return
+    if args.site_command == "render":
+        written = render_site(site, target, args.dir)
+        report = {"site": site.name, "target": target_name(target), "kind": host.kind, "wrote": written}
+        if isinstance(host, Cloudflare):
+            config = Path(tempfile.mkdtemp(prefix="rab-wrangler-")) / "wrangler.json"
+            config.write_text(json.dumps(host.wrangler_config(site, target, args.dir), indent=2) + "\n",
+                              encoding="utf-8")
+            report["wrangler-config"] = str(config)
+        print(json.dumps(report, indent=2))
+    elif args.site_command == "deploy":
+        served = deploy_site(site, target, base, args.dir, args.url, verify=not args.no_verify)
+        print(f"site {site.name} ({target_name(target)}) is served at {served}")
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"url={served}\n")
+    elif args.site_command == "verify":
+        url = args.url or host.url(site, target)
+        if not url:
+            raise ValueError(f"site {site.name} ({target_name(target)}): pass --url; the address is known only "
+                             "once deployed")
+        if args.timeout is not None and not 0 <= args.timeout <= VERIFY_TIMEOUT_MAX:
+            raise ValueError(f"--timeout is whole seconds, 0 to {VERIFY_TIMEOUT_MAX}")
+        waits = target_verify_waits(target) if args.timeout is None else verify_waits(
+            args.timeout, host.verify_delay, host.verify_max_delay)
+        for line in verify_site(site, Path(args.dir) if args.dir else base / site.root, url, waits=waits,
+                                progress=lambda line: print(line, flush=True)):
+            print(line, flush=True)
+
+
+def site_parser(commands):
+    """The `site` subcommands, on main's parser."""
+    site_cmd = commands.add_parser("site", help="build, render, deploy and verify the static sites in rab.yml")
+    sub = site_cmd.add_subparsers(dest="site_command", required=True)
+    planner = sub.add_parser("plan", help="what each target gets (JSON), the host's files included")
+    planner.add_argument("--site")
+    planner.add_argument("--target")
+    builder = sub.add_parser("build", help="run the site's build; print its directory")
+    builder.add_argument("--site", required=True)
+    kind = sub.add_parser("kind", help="print a target's host kind (and write kind= to GITHUB_OUTPUT)")
+    kind.add_argument("--site", required=True)
+    kind.add_argument("--target", required=True)
+    renderer = sub.add_parser("render", help="write the host's files into the built directory")
+    renderer.add_argument("--site", required=True)
+    renderer.add_argument("--target", required=True)
+    renderer.add_argument("--dir", required=True, help="the built directory")
+    deployer = sub.add_parser("deploy", help="build (unless --dir), render, deploy, verify")
+    deployer.add_argument("--site", required=True)
+    deployer.add_argument("--target", required=True)
+    deployer.add_argument("--dir", help="an already built directory (default: build the site into its root)")
+    deployer.add_argument("--url", help="verify against this address instead of the one the host reports")
+    deployer.add_argument("--no-verify", action="store_true", help="deploy without fetching the files back")
+    verifier = sub.add_parser("verify", help="fetch the verify files back and compare their SHA-256")
+    verifier.add_argument("--site", required=True)
+    verifier.add_argument("--target", required=True)
+    verifier.add_argument("--dir", help="the built directory (default: the site's root)")
+    verifier.add_argument("--url", help="the site's address (default: the target's domain or url)")
+    verifier.add_argument("--timeout", type=int, help="seconds to wait for the host to serve the build "
+                          "(default: the target's verify_timeout, else its kind's)")
+    waiter = sub.add_parser("wait-artifact", help="in a workflow: wait until this run lists an artifact "
+                            "(the deploy-site action, before actions/deploy-pages)")
+    waiter.add_argument("--name", default=PAGES_ARTIFACT)
+    waiter.add_argument("--timeout", type=int, default=120, help="seconds to wait (default: 120)")
+
+
+# ---------------------------------------------------------------------------
 # Installing: repositories use a copy of the kit, pinned and reviewable: a
 # repository's release changes only when it installs a newer kit.
 
@@ -2762,15 +3741,25 @@ This repository's release is configured in rab.yml at its root.
 """
 
 
+def kit_layout(paths):
+    """{path in the repository: path in the kit} of the kit's files among
+    `paths` (POSIX, relative to the kit): what an install copies, from a
+    checkout or from a tree on GitHub."""
+    paths = set(paths)
+    layout = {f"{VENDOR}/scripts/release.py": "scripts/release.py", BUILD_WORKFLOW: "workflows/rab-build.yml"}
+    # The actions, what one installs (hashes pinned), and npm tools an action installs (integrity locked).
+    for name in ("action.yml", "requirements.txt", "package.json", "package-lock.json"):
+        for path in sorted(p for p in paths if p.count("/") == 1 and p.endswith(f"/{name}")):
+            layout[f"{VENDOR}/{path}"] = path
+    # The release-mode step that `estate` checks packages embed, and `estate step` writes.
+    layout[f"{VENDOR}/estate/release_mode_step.sh"] = "estate/release_mode_step.sh"
+    return {installed: path for installed, path in layout.items() if path in paths}
+
+
 def kit_files(kit=KIT):
     """{path in the repository: source file} for an install."""
-    files = {f"{VENDOR}/scripts/release.py": kit / "scripts" / "release.py",
-             BUILD_WORKFLOW: kit / "workflows" / "rab-build.yml"}
-    for action in sorted(kit.glob("*/action.yml")):
-        files[f"{VENDOR}/{action.parent.name}/action.yml"] = action
-    for lock in sorted(kit.glob("*/requirements.txt")):  # what an action installs, hashes pinned
-        files[f"{VENDOR}/{lock.parent.name}/requirements.txt"] = lock
-    return files
+    paths = [p.relative_to(kit).as_posix() for p in kit.glob("*/*") if p.is_file()]
+    return {installed: kit / path for installed, path in kit_layout(paths).items()}
 
 
 def digest(path):
@@ -2849,8 +3838,18 @@ def install(target=None, kit=KIT):
     written += [f"{VENDOR}/README.md", MANIFEST]
     starter = target / ".github" / "workflows" / "release.yml"
     if not starter.exists():
+        starter.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(kit / "templates" / "release.yml", starter)
         written.append(".github/workflows/release.yml")
+    # A repository whose rab.yml declares signed indexes gets the signing
+    # workflow too, when it has none: its own file, edited like release.yml.
+    signing = target / ".github" / "workflows" / "sign-index.yml"
+    if not signing.exists() and (config_data(files_on_disk(target)) or {}).get("indexes"):
+        shutil.copy2(kit / "templates" / "sign-index.yml", signing)
+        written.append(".github/workflows/sign-index.yml")
+    dependabot, dependabot_lines = install_dependabot(target)
+    if dependabot:
+        written.append(dependabot)
     if migrated:
         print(f"migrated {target} from release-kit 1.x:", flush=True)
         for line in migrated:
@@ -2858,6 +3857,10 @@ def install(target=None, kit=KIT):
     print(f"installed rab {version} into {target}:", flush=True)
     for path in written:
         print(f"  {path}", flush=True)
+    if dependabot_lines:
+        print("Dependabot (rab's own Dependabot updates the copy's pins; reinstall to pick them up):", flush=True)
+        for line in dependabot_lines:
+            print(f"  {line}", flush=True)
     if migrated:
         print("Review the changes (git status, git diff) and commit them together.", flush=True)
     return written
@@ -2892,6 +3895,362 @@ def vendored(target=None):
         if file.is_file() and relative not in known and "__pycache__" not in relative:
             problems.append(f"{relative} is not part of the kit {manifest['version']}")
     return problems
+
+
+# ---------------------------------------------------------------------------
+# Dependabot: the installed copy changes only by installing again, so
+# Dependabot must not open pull requests against it (they fail `vendored`).
+# rab's own Dependabot updates its pins; a repository picks them up by
+# reinstalling. `install` writes `exclude-paths` (globs from the repository
+# root) into the entries of the ecosystems that can read rab's files, and
+# `check` warns about a configuration that would still scan them.
+
+DEPENDABOT = (".github/dependabot.yml", ".github/dependabot.yaml")
+# The ecosystems that read a file of the installed copy, and what each must
+# exclude. github-actions reads .github/workflows/ (so rab-build.yml) and, when
+# a `directories` glob reaches them, the copy's action.yml files; pip reads
+# publish-pypi/requirements.txt; npm reads deploy-site/package.json and its
+# lockfile. No other ecosystem reads anything rab installs.
+DEPENDABOT_EXCLUDE = {"github-actions": [f"{VENDOR}/**", BUILD_WORKFLOW], "pip": [f"{VENDOR}/**"],
+                      "npm": [f"{VENDOR}/**"]}
+DEPENDABOT_COMMENT = "# rab's installed copy changes only by reinstalling (release.py install)"
+# Signs a repository's own files are in an ecosystem (outside the copy).
+PIP_FILES = ("requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
+
+
+def dependabot_path(target):
+    """The repository's Dependabot configuration, or None."""
+    return next((Path(target) / name for name in DEPENDABOT if (Path(target) / name).is_file()), None)
+
+
+def _node_value(mapping, key):
+    return next((v for k, v in mapping.value if getattr(k, "value", None) == key), None)
+
+
+def dependabot_updates(text):
+    """[(index, ecosystem, entry node)] for each `updates` entry, from the YAML
+    nodes, whose marks say where each is written."""
+    import yaml
+    root_node = yaml.compose(text)
+    updates = _node_value(root_node, "updates") if isinstance(root_node, yaml.MappingNode) else None
+    found = []
+    for index, entry in enumerate(getattr(updates, "value", None) or []):
+        if isinstance(entry, yaml.MappingNode):
+            found.append((index, getattr(_node_value(entry, "package-ecosystem"), "value", None), entry))
+    return found
+
+
+def _strings(node):
+    """The scalar strings of a node that is a string or a list of strings."""
+    if node is None:
+        return []
+    if isinstance(node.value, str):
+        return [node.value]
+    return [item.value for item in node.value if isinstance(item.value, str)]
+
+
+def _inside_copy(directory):
+    path = directory.strip().strip("/")
+    return path == VENDOR or path.startswith(f"{VENDOR}/")
+
+
+def _directory_glob(pattern):
+    """A Dependabot `directories` glob as a regex: * within a segment, ** across."""
+    parts = re.split(r"(\*\*|\*)", pattern.strip().rstrip("/") or "/")
+    return re.compile("".join(".*" if p == "**" else "[^/]*" if p == "*" else re.escape(p) for p in parts) + "$")
+
+
+def _globs_into_copy(directory):
+    """Whether a `directories` glob can match a directory inside the copy."""
+    if "*" not in directory:
+        return False
+    pattern = _directory_glob("/" + directory.strip().lstrip("/"))
+    # The copy's own directories (KIT is the checkout, or the copy itself), and any below.
+    names = {path.parent.name for path in KIT.glob("*/action.yml")} | {"scripts", "estate", "x", "x/y"}
+    return bool(pattern.match(f"/{VENDOR}")) or any(pattern.match(f"/{VENDOR}/{name}") for name in names)
+
+
+def wanted_exclusions(ecosystem, entry):
+    """The exclude-paths an entry needs. GitHub's options reference reads the
+    patterns relative to the entry's directory, its 2025 changelog relative to
+    the repository root: the root-relative patterns, plus each made relative
+    to every listed directory (not a glob) that contains it, satisfy both."""
+    root_paths = DEPENDABOT_EXCLUDE[ecosystem]
+    wanted = list(root_paths)
+    directories = _strings(_node_value(entry, "directory")) + _strings(_node_value(entry, "directories"))
+    for directory in directories:
+        base = directory.strip().strip("/")
+        if "*" in base or not base or _inside_copy(directory):
+            continue
+        wanted += [p[len(base) + 1:] for p in root_paths if p.startswith(f"{base}/")]
+    return list(dict.fromkeys(wanted))
+
+
+def _alias_or_anchor(lines, key):
+    """Whether the value after `key:` on its line is an alias or carries an anchor."""
+    rest = lines[key.start_mark.line][key.end_mark.column:].lstrip()
+    return rest.startswith(":") and rest[1:].lstrip().startswith(("&", "*"))
+
+
+def dependabot_problems(text, where=DEPENDABOT[0]):
+    """Why this Dependabot configuration would open pull requests against the
+    installed copy, as messages (empty: it would not)."""
+    import yaml
+    try:
+        entries = dependabot_updates(text)
+    except yaml.YAMLError as error:
+        return [f"{where}: not YAML ({error.__class__.__name__}); cannot tell whether Dependabot scans {VENDOR}/"]
+    problems = []
+    for index, ecosystem, entry in entries:
+        wanted = DEPENDABOT_EXCLUDE.get(ecosystem)
+        if wanted is None:
+            continue
+        directories = _strings(_node_value(entry, "directory")) + _strings(_node_value(entry, "directories"))
+        inside = [d for d in directories if _inside_copy(d)]
+        if inside:
+            problems.append(f"{where}: updates[{index}] ({ecosystem}) lists {', '.join(inside)}, inside the "
+                            f"installed copy: remove {'it' if len(inside) == 1 else 'them'} (rab's own "
+                            "Dependabot updates those pins; reinstall to pick them up)")
+        for directory in directories:
+            if _globs_into_copy(directory):
+                problems.append(f"{where}: updates[{index}] ({ecosystem}) has the directories glob {directory}, "
+                                f"which reaches into {VENDOR}/; exclude-paths may not exclude it (GitHub reads "
+                                "them relative to each matched directory): list the directories instead")
+        wanted = wanted_exclusions(ecosystem, entry)
+        missing = [p for p in wanted if p not in _strings(_node_value(entry, "exclude-paths"))]
+        if missing:
+            problems.append(f"{where}: updates[{index}] ({ecosystem}) would scan the installed copy: add "
+                            f"{', '.join(missing)} to its exclude-paths (release.py install does)")
+    return problems
+
+
+def exclude_vendored(text):
+    """`text` with every entry of an ecosystem in DEPENDABOT_EXCLUDE excluding
+    the installed copy, edited in place (comments, order and other entries are
+    kept), and what was changed, as lines. An entry written in flow style
+    (`- {package-ecosystem: pip, ...}`) is left alone and reported."""
+    import yaml
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    edits, changes = [], []  # (line index, new lines, whether they replace that line)
+    for index, ecosystem, entry in dependabot_updates(text):
+        if ecosystem not in DEPENDABOT_EXCLUDE:
+            continue
+        # A directory inside the copy is there only to scan it, which
+        # exclude-paths cannot undo: drop it from a block list that keeps others.
+        listed = _node_value(entry, "directories")
+        if listed is not None and not entry.flow_style and not isinstance(listed.value, str) \
+                and not listed.flow_style:
+            inside = [item for item in listed.value if isinstance(item.value, str) and _inside_copy(item.value)]
+            if inside and len(inside) < len(listed.value) \
+                    and all(re.match(r"^\s*-\s+\S+\s*(#.*)?$", lines[i.start_mark.line]) for i in inside):
+                edits += [(item.start_mark.line, [], True) for item in inside]
+                changes.append(f"updates[{index}] ({ecosystem}): directories -= "
+                               f"{', '.join(i.value for i in inside)} (inside the installed copy)")
+        node = _node_value(entry, "exclude-paths")
+        have = _strings(node)
+        missing = [p for p in wanted_exclusions(ecosystem, entry) if p not in have]
+        if not missing:
+            continue
+        what = f"updates[{index}] ({ecosystem}): exclude-paths += {', '.join(missing)}"
+        if entry.flow_style:
+            changes.append(f"left updates[{index}] ({ecosystem}) alone: it is written in flow style; add "
+                           f"{', '.join(missing)} to its exclude-paths by hand")
+            continue
+        key = next((k for k, _ in entry.value if getattr(k, "value", None) == "exclude-paths"), None)
+        if key is not None and _alias_or_anchor(lines, key):
+            # Shared with other entries (&anchor / *alias): an edit here changes them too, or breaks them.
+            changes.append(f"left updates[{index}] ({ecosystem}) alone: its exclude-paths is a YAML anchor or "
+                           f"alias; add {', '.join(missing)} by hand")
+            continue
+        if node is None:
+            # A new key, after the entry's package-ecosystem line, at its indent.
+            eco_key = next(k for k, _ in entry.value if getattr(k, "value", None) == "package-ecosystem")
+            indent = " " * eco_key.start_mark.column
+            block = [f"{indent}exclude-paths:  {DEPENDABOT_COMMENT}\n"]
+            block += [f'{indent}  - "{p}"\n' for p in missing]
+            edits.append((_node_value(entry, "package-ecosystem").end_mark.line + 1, block, False))
+        elif isinstance(node.value, str) or node.flow_style or not node.value:
+            # One string or [a, b]: rewrite the value as a flow list, in place.
+            start, end = node.start_mark, node.end_mark
+            if start.line != end.line:
+                changes.append(f"left updates[{index}] ({ecosystem}) alone: its exclude-paths spans lines; add "
+                               f"{', '.join(missing)} by hand")
+                continue
+            items = ", ".join(f'"{p}"' for p in have + missing)
+            line = lines[start.line]
+            edits.append((start.line, [line[:start.column] + f"[{items}]" + line[end.column:]], True))
+        else:
+            last = node.value[-1]
+            prefix = re.match(r"^(\s*-\s+)", lines[last.start_mark.line])
+            prefix = prefix[1] if prefix else " " * max(last.start_mark.column - 2, 0) + "- "
+            edits.append((last.end_mark.line + 1, [f'{prefix}"{p}"\n' for p in missing], False))
+        changes.append(what)
+    for at, block, replace in sorted(edits, key=lambda e: e[0], reverse=True):
+        lines[at:at + 1 if replace else at] = block
+    edited = "".join(lines)
+    try:
+        yaml.safe_load(edited)
+    except yaml.YAMLError as error:
+        # Never write a configuration Dependabot cannot read.
+        return text, [f"left the file alone: the edit would not be valid YAML ({error.__class__.__name__}); "
+                      f"exclude {VENDOR}/** from its github-actions, pip and npm entries by hand"]
+    return edited, changes
+
+
+def dependabot_ecosystems(target):
+    """The ecosystems of DEPENDABOT_EXCLUDE the repository's own files are in."""
+    target = Path(target)
+    found = []
+    workflows = target / ".github" / "workflows"
+    own = [w for w in (sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else ())
+           if w.name != PurePosixPath(BUILD_WORKFLOW).name]
+    if own or (target / "action.yml").is_file() or (target / "action.yaml").is_file():
+        found.append("github-actions")
+    for pattern in PIP_FILES:
+        if any(VENDOR not in p.relative_to(target).as_posix() and ".git/" not in p.relative_to(target).as_posix()
+               for p in target.glob(pattern)):
+            found.append("pip")
+            break
+    if (target / "package.json").is_file():
+        found.append("npm")
+    return found
+
+
+def minimal_dependabot(ecosystems):
+    """A dependabot.yml with one weekly entry per ecosystem, each excluding the copy."""
+    text = ("# Written by rab's release.py install. Dependabot keeps this repository's own\n"
+            "# dependencies current; the installed copy under .github/rab/ (and\n"
+            "# .github/workflows/rab-build.yml) is excluded: it changes only by reinstalling,\n"
+            "# and rab's own Dependabot updates its pins.\n"
+            "version: 2\nupdates:\n")
+    for ecosystem in ecosystems:
+        text += (f"  - package-ecosystem: {ecosystem}\n    directory: \"/\"\n    schedule:\n      interval: weekly\n"
+                 f"    exclude-paths:  {DEPENDABOT_COMMENT}\n")
+        text += "".join(f'      - "{p}"\n' for p in DEPENDABOT_EXCLUDE[ecosystem])
+    return text
+
+
+def dependabot_warnings(target):
+    """`check`'s warnings: the Dependabot configuration would scan the
+    installed copy. None without an installed copy or a configuration."""
+    target = Path(target)
+    path = dependabot_path(target)
+    if path is None or not (target / VENDOR).is_dir():
+        return []
+    return dependabot_problems(path.read_text(encoding="utf-8"), path.relative_to(target).as_posix())
+
+
+def install_dependabot(target):
+    """Keep the repository's Dependabot off the installed copy: edit its
+    configuration, or write a minimal one when it has none and its own files
+    are in an ecosystem Dependabot updates. Returns (path written or None, lines)."""
+    target = Path(target)
+    path = dependabot_path(target)
+    if path is None:
+        ecosystems = dependabot_ecosystems(target)
+        if not ecosystems:
+            return None, []
+        path = target / DEPENDABOT[0]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(minimal_dependabot(ecosystems), encoding="utf-8")
+        return DEPENDABOT[0], [f"wrote {DEPENDABOT[0]} ({', '.join(ecosystems)}, weekly), excluding {VENDOR}/"]
+    name = path.relative_to(target).as_posix()
+    text = path.read_text(encoding="utf-8")
+    import yaml
+    try:
+        edited, changes = exclude_vendored(text)
+    except yaml.YAMLError:
+        return None, [f"left {name} alone: it is not YAML; exclude {VENDOR}/** from its github-actions, pip and npm "
+                      "entries by hand"]
+    lines = [f"{name}: {line}" for line in changes]
+    # What the edit could not fix (a directory inside the copy, a glob into it), from check's warnings.
+    lines += [f"{name}: {p.split(': ', 1)[1]}" for p in dependabot_problems(edited, name)
+              if "inside the installed copy" in p or "directories glob" in p]
+    if edited != text:
+        path.write_text(edited, encoding="utf-8")
+        return name, lines
+    return None, lines
+
+
+
+# ---------------------------------------------------------------------------
+# Is the installed copy the latest release? (`status`). rab's pins are updated
+# here, by rab's own Dependabot; a repository picks them up by reinstalling.
+
+KIT_REPOSITORY = "buchochelliq-labs/release-asset-bundle"
+
+
+def public_api(path):
+    """The JSON of a GET on GitHub's REST API. No token is needed (the
+    unauthenticated limit is 60 requests an hour); GH_TOKEN or GITHUB_TOKEN,
+    when set, raises it."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token := os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    with urlopen(Request(f"https://api.github.com{path}", headers=headers), timeout=20) as response:
+        return json.loads(response.read())
+
+
+def git_blob_sha(data):
+    """The id git (and GitHub's trees API) gives a file's bytes."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def release_key(version):
+    """((major, minor, patch), commits after it) of a tag or `git describe`
+    (v2.3.0, v2.3.0-4-gabc1234-dirty), or None for anything else."""
+    match = re.match(r"v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$", version or "")
+    return ((int(match[1]), int(match[2]), int(match[3])), int(match[4] or 0)) if match else None
+
+
+def latest_lines(target=None, fetch=public_api, offline_mode=None):
+    """Whether the installed copy is behind rab's latest release, and which of
+    its files (the script, actions, workflow and pinned requirements) differ
+    from that release's: two GitHub API requests. Offline, or when GitHub does
+    not answer, it says so and checks nothing."""
+    target = Path(target) if target else root()
+    try:
+        manifest = json.loads((target / MANIFEST).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [f"rab: no installed copy ({MANIFEST} is missing)"]
+    installed = manifest.get("version", "?")
+    if offline() if offline_mode is None else offline_mode:
+        return [f"rab {installed} installed; not compared with the latest release (offline)"]
+    try:
+        tag = fetch(f"/repos/{KIT_REPOSITORY}/releases/latest")["tag_name"]
+        tree = fetch(f"/repos/{KIT_REPOSITORY}/git/trees/{quote(tag)}?recursive=1")
+        blobs = {entry["path"]: entry["sha"] for entry in tree["tree"] if entry.get("type") == "blob"}
+    except (OSError, ValueError, KeyError, TypeError) as error:  # URLError and HTTPError are OSErrors
+        reason = getattr(error, "reason", None) or error.__class__.__name__
+        return [f"rab {installed} installed; GitHub did not say which release is the latest ({reason}): "
+                "not compared"]
+    layout = kit_layout(blobs)
+    differ = []
+    for path, kit_path in layout.items():
+        file = target / path
+        if not file.is_file():
+            differ.append(f"{path} (new in {tag})")
+        elif git_blob_sha(file.read_bytes()) != blobs[kit_path]:
+            differ.append(path)
+    differ += [f"{path} (not in {tag})" for path in manifest.get("files", {}) if path not in layout]
+    mine, latest = release_key(installed), release_key(tag)
+    behind = mine is not None and latest is not None and mine[0] < latest[0]
+    if behind:
+        lines = [f"rab {installed} installed; {tag} is the latest release: install it again from a checkout of "
+                 f"{tag} (git -C ../release-asset-bundle checkout {tag}, then release.py install)"]
+    elif not differ:
+        return [f"rab {installed} installed; {tag} is the latest release, and the copy matches it"]
+    else:
+        lines = [f"rab {installed} installed; {tag} is the latest release"]
+    if differ:
+        lines.append(f"  files that differ from {tag}:")
+        lines += [f"    {path}" for path in differ]
+    if tree.get("truncated"):
+        lines.append("  (GitHub truncated the tree: the list may be incomplete)")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -3218,6 +4577,1896 @@ def status_lines(read=None, status=published_on, remote="origin", channel_status
     return lines
 
 
+# ---------------------------------------------------------------------------
+# Estate releases: several repositories, released from one manifest
+#
+# `release.py estate ...` releases packages that live in other repositories,
+# in order, from a JSON manifest (release.json) that lists them and holds their
+# *pins*: the release-branch CI run, source commit and exact artifact bytes each
+# one ships. Nothing is rebuilt. Each package's own publish.yml still publishes
+# (Trusted Publishing and Marketplace tokens stay in that repository); `estate
+# release` creates its tag and dispatches that workflow with every pin as an
+# input.
+#
+# An orchestrated release is told apart from a repo release (a maintainer
+# pushing a tag in the package's repository, which keeps working) by the tag:
+# the orchestrator creates an *annotated* tag whose message ends in
+# `Release-Orchestrator: <run URL>`. A package's publish.yml only reads that
+# marker, in the shell step estate/release_mode_step.sh, which it must embed
+# verbatim (`estate plan` and `estate release` check; `estate step` writes it).
+# Ported from buchochelliq-labs/intentumdiff-release's orchestrate.py, which
+# shipped intentumdiff-python 0.0.3b2; its behaviour is unchanged.
+
+ESTATE_MANIFEST = "release.json"
+ESTATE_STEP = KIT / "estate" / "release_mode_step.sh"
+ESTATE_CONTRACT = "intentumdiff-release-contract: 1"
+ESTATE_STEP_NAME = "name: Read the tag's Release-Orchestrator marker"
+ESTATE_ORCHESTRATOR = "buchochelliq-labs/intentumdiff-release"
+ESTATE_ORCHESTRATOR_RUN = re.compile(
+    r"^https://github\.com/" + re.escape(ESTATE_ORCHESTRATOR) + r"/actions/runs/[0-9]+(?:/attempts/[0-9]+)?$")
+ESTATE_TRAILER = re.compile(r"^Release-Orchestrator:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+ESTATE_VERSION = re.compile(r"^(\d+\.\d+\.\d+)(?:(?:a|b|rc)\d+)?$")
+
+
+class EstateError(RuntimeError):
+    """Refuse: something does not match what was reviewed."""
+
+
+class EstateNotFound(EstateError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise EstateError(message)
+
+
+class EstateGitHub:
+    """The GitHub REST API with JSON in and out, with the token every rab command
+    reads (GH_TOKEN or GITHUB_TOKEN, else `gh auth token`). Tests replace it with
+    a fake of the same shape."""
+
+    def __init__(self):
+        self._token = None
+
+    def token(self):
+        if self._token is None:
+            self._token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or gh_token()
+            if not self._token:
+                raise EstateError("estate needs a GitHub token in GH_TOKEN (in Actions, the release App's); "
+                                  "at a terminal, `gh auth login` gives one")
+        return self._token
+
+    def _request(self, method, path, body=None, accept="application/vnd.github+json", follow=True):
+        headers = {"User-Agent": USER_AGENT, "Accept": accept, "Authorization": f"Bearer {self.token()}",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        request = Request(f"https://api.github.com/{path}", data=data, method=method, headers=headers)
+        opener = build_opener() if follow else build_opener(_NoRedirect)
+        try:
+            with opener.open(request, timeout=120) as response:
+                return response.status, dict(response.headers), response.read()
+        except HTTPError as error:
+            return error.code, dict(error.headers or {}), error.read()
+        except URLError as error:
+            raise EstateError(f"GitHub API {method} {path}: {error.reason}") from None
+
+    @staticmethod
+    def _refuse(method, path, status, body):
+        if status == 404:
+            raise EstateNotFound(f"GitHub API {method} {path}: HTTP 404")
+        try:
+            message = json.loads(body).get("message") or ""
+        except (ValueError, AttributeError):
+            message = body[:200].decode(errors="replace")
+        raise EstateError(f"GitHub API {method} {path}: HTTP {status} {message}".rstrip())
+
+    def get(self, path):
+        status, _, body = self._request("GET", path)
+        if status != 200:
+            self._refuse("GET", path, status, body)
+        return json.loads(body or b"{}")
+
+    def post(self, path, body):
+        status, _, out = self._request("POST", path, body)
+        if not 200 <= status < 300:
+            self._refuse("POST", path, status, out)
+        return json.loads(out) if out.strip() else {}
+
+    def download(self, path):
+        """An artifact's archive: the API answers with a signed URL, fetched without the token."""
+        status, headers, body = self._request("GET", path, follow=False)
+        location = {k.lower(): v for k, v in headers.items()}.get("location")
+        if status in (301, 302, 303, 307, 308) and location:
+            return download(location)
+        if status != 200:
+            self._refuse("GET", path, status, body)
+        return body
+
+    def raw(self, path):
+        status, _, body = self._request("GET", path, accept="application/vnd.github.raw")
+        if status != 200:
+            self._refuse("GET", path, status, body)
+        return body
+
+
+def estate_http_json(url):
+    """GET a public JSON document; None on 404."""
+    request = Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+    try:
+        with urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+# The manifest
+
+
+def estate_load(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    estate_check(data)
+    return data
+
+
+def estate_save(data, path):
+    estate_check(data)
+    Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def rc_branch(package):
+    if package.get("rc_branch"):
+        return package["rc_branch"]
+    match = ESTATE_VERSION.match(package["version"])
+    require(match is not None, f"{package['name']}: unsupported version {package['version']!r}")
+    return f"release/v{match.group(1)}-rc"
+
+
+def estate_check(data):
+    require(isinstance(data.get("release"), str) and data["release"], "release.json: 'release' missing")
+    packages = data.get("packages")
+    require(isinstance(packages, list) and packages, "release.json: no packages")
+    seen = set()
+    for package in packages:
+        name = package.get("name")
+        require(isinstance(name, str) and name and name not in seen, f"release.json: bad or duplicate name {name!r}")
+        seen.add(name)
+        for key in ("repo", "kind", "version", "tag", "branch", "workflow"):
+            require(isinstance(package.get(key), str) and package[key], f"{name}: '{key}' missing")
+        require(package["kind"] in ESTATE_KIND, f"{name}: kind must be one of {tuple(ESTATE_KIND)}")
+        require(re.fullmatch(r"buchochelliq-labs/[A-Za-z0-9._-]+", package["repo"]) is not None,
+                f"{name}: repo must be in buchochelliq-labs")
+        require(ESTATE_VERSION.match(package["version"]) is not None, f"{name}: unsupported version")
+        require(package["tag"] == f"v{package['version']}", f"{name}: tag must be v<version>")
+        if package["kind"] == "vsix":
+            # Without a listing to read back, a published release could never be confirmed:
+            # refuse here, before any tag or dispatch, not after publishing.
+            require(isinstance(package.get("open_vsx"), str)
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*", package["open_vsx"]) is not None,
+                    f"{name}: a vsix package needs 'open_vsx' (publisher/name) to verify its release")
+        pins = package.get("pins")
+        if pins is not None:
+            ESTATE_KIND[package["kind"]].check_pins(name, pins)
+
+
+# Checks every package kind makes
+
+
+def successful_run(gh, package, run_id, workflow_name):
+    repo = package["repo"]
+    run = gh.get(f"repos/{repo}/actions/runs/{run_id}")
+    require(run.get("name") == workflow_name,
+            f"{package['name']}: run {run_id} is {run.get('name')!r}, not {workflow_name!r}")
+    require(run.get("event") == "push", f"{package['name']}: run {run_id} was not a push to the release branch")
+    branch = rc_branch(package)
+    require(run.get("head_branch") == branch,
+            f"{package['name']}: run {run_id} tested {run.get('head_branch')!r}, not {branch}")
+    require(run.get("status") == "completed" and run.get("conclusion") == "success",
+            f"{package['name']}: run {run_id} did not succeed ({run.get('status')}/{run.get('conclusion')})")
+    jobs = gh.get(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
+    failed = [j.get("name") for j in jobs if j.get("conclusion") not in ("success", "skipped")]
+    require(jobs and not failed, f"{package['name']}: run {run_id} has jobs that did not pass: {failed}")
+    return run
+
+
+def estate_run_artifacts(gh, repo, run_id):
+    return gh.get(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
+
+
+def one_artifact(artifacts, name, where):
+    found = [a for a in artifacts if a.get("name") == name]
+    require(len(found) == 1, f"{where}: expected exactly one artifact {name!r}, found {len(found)}")
+    require(found[0].get("expired") is False, f"{where}: artifact {name!r} has expired")
+    return found[0]
+
+
+def fetch_archive(gh, repo, artifact):
+    blob = gh.download(f"repos/{repo}/actions/artifacts/{artifact['id']}/zip")
+    recorded = artifact.get("digest") or ""
+    if recorded.startswith("sha256:"):
+        require(hashlib.sha256(blob).hexdigest() == recorded.split(":", 1)[1],
+                f"artifact {artifact['id']}: archive bytes differ from GitHub's recorded digest")
+    archive = zipfile.ZipFile(io.BytesIO(blob))
+    for name in archive.namelist():
+        parts = PurePosixPath(name).parts
+        require(not name.startswith("/") and ".." not in parts, f"artifact {artifact['id']}: unsafe path {name!r}")
+    return archive
+
+
+def artifact_alive(gh, repo, artifact_id, run_id, source, name_pattern):
+    art = gh.get(f"repos/{repo}/actions/artifacts/{artifact_id}")
+    require(re.fullmatch(name_pattern, art.get("name", "")) is not None,
+            f"artifact {artifact_id}: unexpected name {art.get('name')!r}")
+    require(art.get("expired") is False, f"artifact {artifact_id} has expired: pin a newer run")
+    origin = art.get("workflow_run") or {}
+    require(origin.get("id") == run_id and origin.get("head_sha") == source,
+            f"artifact {artifact_id} is not from run {run_id} at {source[:12]}")
+
+
+# Package kinds
+
+
+class PypiWheels:
+    """intentumdiff-python: four platform wheels from one release-branch `CI` run."""
+
+    workflow_name = "CI"
+    platforms = {
+        "ubuntu-latest": r"manylinux[^/]*_x86_64",
+        "macos-latest": r"macosx_",
+        "windows-latest": r"win_amd64",
+        "windows-11-arm": r"win_arm64",
+    }
+    required_inputs = ("candidate_run_id", "candidate_source_sha", "candidate_core_sha", "candidate_wheels_json")
+
+    @classmethod
+    def check_pins(cls, name, pins):
+        require(isinstance(pins.get("run_id"), int), f"{name}: pins.run_id must be an integer")
+        require(HEX40.match(str(pins.get("source_sha"))) is not None, f"{name}: pins.source_sha must be 40 hex")
+        require(HEX40.match(str(pins.get("core_sha"))) is not None, f"{name}: pins.core_sha must be 40 hex")
+        wheels = pins.get("wheels")
+        require(isinstance(wheels, dict) and set(wheels) == set(cls.platforms),
+                f"{name}: pins.wheels must cover {sorted(cls.platforms)}")
+        for platform, spec in wheels.items():
+            require(isinstance(spec.get("id"), int) and HEX64.match(str(spec.get("sha256"))) is not None,
+                    f"{name}: pins.wheels.{platform} needs an integer id and a 64-hex sha256")
+
+    @classmethod
+    def pin(cls, gh, package, run_id):
+        repo, version = package["repo"], package["version"]
+        run = successful_run(gh, package, run_id, cls.workflow_name)
+        source = run["head_sha"]
+        attempt = int(run.get("run_attempt") or 0)
+        require(attempt > 0, f"run {run_id}: no run attempt")
+        artifacts = estate_run_artifacts(gh, repo, run_id)
+        wheels, cores, notes = {}, set(), []
+        dist = re.sub(r"[-.]+", "_", package.get("distribution", package["name"])).lower()
+        for platform, tag_pattern in cls.platforms.items():
+            artifact = one_artifact(artifacts, f"candidate-evidence-{platform}-{attempt}", f"{package['name']} {platform}")
+            archive = fetch_archive(gh, repo, artifact)
+            names = archive.namelist()
+            found = [n for n in names if n.startswith("dist/") and n.endswith(".whl")]
+            require(len(found) == 1, f"{platform}: expected one wheel in the evidence, found {found}")
+            wheel = found[0]
+            require(PurePosixPath(wheel).name.startswith(f"{dist}-{version}-"), f"{platform}: {wheel} is not {dist} {version}")
+            require(re.search(tag_pattern, wheel) is not None, f"{platform}: {wheel} is not a {platform} wheel")
+            wheel_sha = hashlib.sha256(archive.read(wheel)).hexdigest()
+
+            def text(member):
+                require(member in names, f"{platform}: evidence lacks {member}")
+                return archive.read(member).decode().strip()
+
+            require(f"{wheel_sha}  {wheel}" in text("evidence/wheels.sha256").splitlines(),
+                    f"{platform}: the wheel's SHA-256 is not the one its own evidence recorded")
+            require(text("evidence/python-tested-commit.txt") == source, f"{platform}: evidence tested another commit")
+            require(text("evidence/wheel-build-profile.txt") == "release", f"{platform}: not a release-profile wheel")
+            cores.add(text("evidence/core-commit.txt"))
+            wheels[platform] = {"id": int(artifact["id"]), "sha256": wheel_sha}
+            notes.append(f"{platform}: artifact {artifact['id']} {PurePosixPath(wheel).name} sha256 {wheel_sha[:12]}")
+        require(len(cores) == 1, f"platforms were built from different core commits: {sorted(cores)}")
+        core = cores.pop()
+        require(HEX40.match(core) is not None, f"core commit {core!r} is not 40 hex")
+        pins = {"run_id": run_id, "source_sha": source, "core_sha": core, "wheels": wheels}
+        cls.check_pins(package["name"], pins)
+        return pins, [f"run {run_id} ({run.get('head_branch')} at {source[:12]}, core {core[:12]})", *notes]
+
+    @classmethod
+    def verify_alive(cls, gh, package):
+        pins = package["pins"]
+        for platform, spec in pins["wheels"].items():
+            artifact_alive(gh, package["repo"], spec["id"], pins["run_id"], pins["source_sha"],
+                           rf"candidate-evidence-{re.escape(platform)}-[0-9]+")
+
+    @classmethod
+    def inputs(cls, package):
+        pins = package["pins"]
+        return {
+            "candidate_run_id": str(pins["run_id"]),
+            "candidate_source_sha": pins["source_sha"],
+            "candidate_core_sha": pins["core_sha"],
+            "candidate_wheels_json": json.dumps(pins["wheels"], separators=(",", ":"), sort_keys=True),
+        }
+
+    @classmethod
+    def published(cls, package, fetch=estate_http_json):
+        """True: this version is on PyPI with exactly the pinned wheels. None: not yet."""
+        name = package.get("distribution", package["name"])
+        document = fetch(f"https://pypi.org/pypi/{quote(name)}/{quote(package['version'])}/json")
+        if document is None:
+            return None
+        served = {u["digests"]["sha256"] for u in document.get("urls", []) if u.get("packagetype") == "bdist_wheel"}
+        pinned = {spec["sha256"] for spec in package["pins"]["wheels"].values()}
+        if not served:
+            return None
+        require(served == pinned, f"{name} {package['version']} is on PyPI with different wheels than pinned")
+        return True
+
+
+class Vsix:
+    """intentumdiff-vscode: the one VSIX that installed-runtime acceptance reviewed,
+    and the release media captured from it in the same run."""
+
+    workflow_name = "Packaged extension real-runtime acceptance"
+    artifact_name = "rc-candidate-vsix"
+    media_name = "rc-release-media"
+    required_inputs = ("candidate_run_id", "candidate_artifact_id", "candidate_sha256", "candidate_source_sha",
+                       "candidate_media_artifact_id", "candidate_media_sha256")
+
+    @classmethod
+    def check_pins(cls, name, pins):
+        require(isinstance(pins.get("run_id"), int), f"{name}: pins.run_id must be an integer")
+        require(isinstance(pins.get("artifact_id"), int), f"{name}: pins.artifact_id must be an integer")
+        require(HEX64.match(str(pins.get("sha256"))) is not None, f"{name}: pins.sha256 must be 64 hex")
+        require(HEX40.match(str(pins.get("source_sha"))) is not None, f"{name}: pins.source_sha must be 40 hex")
+        require(isinstance(pins.get("media_artifact_id"), int), f"{name}: pins.media_artifact_id must be an integer")
+        require(HEX64.match(str(pins.get("media_sha256"))) is not None, f"{name}: pins.media_sha256 must be 64 hex")
+
+    @classmethod
+    def media(cls, gh, package, artifacts, run, vsix_sha256):
+        """The run's rc-release-media: built by build_release_media.py from this candidate's captures."""
+        artifact = one_artifact(artifacts, cls.media_name, package["name"])
+        archive = fetch_archive(gh, package["repo"], artifact)
+        require("manifest.json" in archive.namelist(), f"{package['name']}: release media has no manifest.json")
+        manifest = json.loads(archive.read("manifest.json"))
+        require(manifest.get("schema_version") == 2 and manifest.get("status") == "captured"
+                and manifest.get("generated_by") == "scripts/build_release_media.py",
+                f"{package['name']}: release media was not built by build_release_media.py")
+        require(manifest.get("extension_version") == package["version"],
+                f"{package['name']}: release media is for another version")
+        require(manifest.get("commit") == run["head_sha"], f"{package['name']}: release media is for another commit")
+        require(manifest.get("vsix_sha256") == vsix_sha256,
+                f"{package['name']}: release media was captured from another VSIX")
+        require(manifest.get("workflow_run") == run["id"], f"{package['name']}: release media is from another run")
+        for entry in manifest.get("screenshots") or []:
+            name = entry.get("screenshot_path", "")
+            require(name in archive.namelist() and hashlib.sha256(archive.read(name)).hexdigest() == entry.get("sha256"),
+                    f"{package['name']}: release media {name!r} differs from its manifest")
+        require(manifest.get("screenshots"), f"{package['name']}: release media has no screenshots")
+        media_sha = (artifact.get("digest") or "").split(":", 1)[-1]
+        require(HEX64.match(media_sha) is not None, f"{package['name']}: GitHub records no digest for the release media")
+        where = f"https://github.com/{package['repo']}/actions/runs/{run['id']}/artifacts/{artifact['id']}"
+        return ({"media_artifact_id": int(artifact["id"]), "media_sha256": media_sha},
+                f"release media: artifact {artifact['id']}, {len(manifest['screenshots'])} surfaces, sha256 "
+                f"{media_sha[:12]}. Pinning approves them: look at every image ({where}) before merging the pin")
+
+    @classmethod
+    def pin(cls, gh, package, run_id):
+        repo, version = package["repo"], package["version"]
+        run = successful_run(gh, package, run_id, cls.workflow_name)
+        artifacts = estate_run_artifacts(gh, repo, run_id)
+        artifact = one_artifact(artifacts, cls.artifact_name, package["name"])
+        archive = fetch_archive(gh, repo, artifact)
+        found = [n for n in archive.namelist() if n.endswith(".vsix")]
+        expected = f"{package.get('vsix_name', 'intentumdiff')}-{version}.vsix"
+        require(found == [expected], f"{package['name']}: expected exactly {expected}, found {found}")
+        vsix_sha = hashlib.sha256(archive.read(expected)).hexdigest()
+        media, media_note = cls.media(gh, package, artifacts, run, vsix_sha)
+        pins = {"run_id": run_id, "artifact_id": int(artifact["id"]), "sha256": vsix_sha,
+                "source_sha": run["head_sha"], **media}
+        cls.check_pins(package["name"], pins)
+        return pins, [f"run {run_id} ({run.get('head_branch')} at {run['head_sha'][:12]})",
+                      f"artifact {artifact['id']} {expected} sha256 {vsix_sha[:12]}", media_note]
+
+    @classmethod
+    def verify_alive(cls, gh, package):
+        pins = package["pins"]
+        artifact_alive(gh, package["repo"], pins["artifact_id"], pins["run_id"], pins["source_sha"],
+                       re.escape(cls.artifact_name))
+        artifact_alive(gh, package["repo"], pins["media_artifact_id"], pins["run_id"], pins["source_sha"],
+                       re.escape(cls.media_name))
+
+    @classmethod
+    def inputs(cls, package):
+        pins = package["pins"]
+        return {
+            "candidate_run_id": str(pins["run_id"]),
+            "candidate_artifact_id": str(pins["artifact_id"]),
+            "candidate_sha256": pins["sha256"],
+            "candidate_source_sha": pins["source_sha"],
+            "candidate_media_artifact_id": str(pins["media_artifact_id"]),
+            "candidate_media_sha256": pins["media_sha256"],
+        }
+
+    @classmethod
+    def published(cls, package, fetch=estate_http_json):
+        listing = package.get("open_vsx")
+        if not listing:
+            return None
+        document = fetch(f"https://open-vsx.org/api/{listing}/{quote(package['version'])}")
+        return True if document and document.get("version") == package["version"] else None
+
+
+ESTATE_KIND = {"pypi-wheels": PypiWheels, "vsix": Vsix}
+
+
+# The release-mode step a package's publish.yml embeds
+
+
+def estate_step_text():
+    return ESTATE_STEP.read_text(encoding="utf-8")
+
+
+def _step_block(lines):
+    """(first, end, indent) of the release-mode step's `run: |` body in a workflow's lines."""
+    at = next((i for i, line in enumerate(lines) if line.strip().endswith(ESTATE_STEP_NAME)), None)
+    require(at is not None, "no release-mode step")
+    # The step ends where the next line at its own indent or less starts (the next step,
+    # job or key): the run block must be the named step's own, never a later step's.
+    step_indent = len(lines[at]) - len(lines[at].lstrip())
+    step_end = next((i for i in range(at + 1, len(lines))
+                     if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= step_indent), len(lines))
+    run_at = next((i for i in range(at + 1, step_end) if lines[i].strip() == "run: |"), None)
+    require(run_at is not None and run_at + 1 < len(lines), "release-mode step has no run block")
+    indent = len(lines[run_at + 1]) - len(lines[run_at + 1].lstrip())
+    end = run_at + 1
+    while end < len(lines) and not (lines[end].strip() and not lines[end].startswith(" " * indent)):
+        end += 1
+    while end > run_at + 1 and not lines[end - 1].strip():
+        end -= 1
+    return run_at + 1, end, indent
+
+
+def estate_workflow_step(workflow):
+    """The release-mode step's shell, as a workflow embeds it (dedented `run: |` block)."""
+    lines = workflow.splitlines()
+    first, end, indent = _step_block(lines)
+    return "\n".join(line[indent:] for line in lines[first:end]) + "\n"
+
+
+def estate_embed_step(workflow):
+    """`workflow` with its release-mode step's body replaced by the canonical step."""
+    lines = workflow.splitlines(True)
+    first, end, indent = _step_block([line.rstrip("\r\n") for line in lines])
+    body = "".join((" " * indent + line) if line.strip() else "\n"
+                   for line in estate_step_text().splitlines(True))
+    rewritten = "".join(lines[:first]) + body + "".join(lines[end:])
+    require(estate_workflow_step(rewritten) == estate_step_text(), "the rewritten step does not read back")
+    return rewritten
+
+
+def release_mode_matches(gh, package, ref):
+    """The package's publish.yml must embed rab's release-mode step, verbatim.
+
+    That step reads the Release-Orchestrator line on the tag; without it the package cannot
+    tell an orchestrated release from a repo release, so its tag push would publish too.
+    """
+    try:
+        workflow = gh.raw(f"repos/{package['repo']}/contents/.github/workflows/{package['workflow']}?ref={ref}").decode()
+    except EstateNotFound:
+        raise EstateError(f"{package['name']}: {ref} has no {package['workflow']}") from None
+    require(ESTATE_CONTRACT in workflow,
+            f"{package['name']}: {package['workflow']} at {ref} does not declare {ESTATE_CONTRACT!r}; "
+            "land the release-mode step there first (release.py estate step --workflow)")
+    try:
+        step = estate_workflow_step(workflow)
+    except EstateError as error:
+        raise EstateError(f"{package['name']}: {package['workflow']} at {ref}: {error}") from None
+    require(step == estate_step_text(),
+            f"{package['name']}: the release-mode step in {package['workflow']} at {ref} differs from rab's "
+            "estate/release_mode_step.sh (rewrite it with release.py estate step --workflow)")
+
+
+# Planning and releasing
+
+
+def estate_tag_message(package, orchestrator_run):
+    return (
+        f"{package['name']} {package['version']}\n\n"
+        f"Released by the IntentumDiff release orchestrator ({ESTATE_ORCHESTRATOR}).\n"
+        f"Publishes from that run's dispatch of {package['workflow']}, not from this tag push.\n\n"
+        f"Release-Orchestrator: {orchestrator_run}\n"
+    )
+
+
+def existing_tag(gh, package):
+    """{'commit', 'orchestrator'} for an existing tag, else None."""
+    repo, tag_name = package["repo"], package["tag"]
+    try:
+        ref = gh.get(f"repos/{repo}/git/ref/tags/{tag_name}")
+    except EstateNotFound:
+        return None
+    target = ref.get("object") or {}
+    if target.get("type") == "commit":
+        return {"commit": target["sha"], "orchestrator": None}
+    require(target.get("type") == "tag", f"{tag_name}: unexpected tag target {target.get('type')!r}")
+    tag_object = gh.get(f"repos/{repo}/git/tags/{target['sha']}")
+    found = ESTATE_TRAILER.findall(tag_object.get("message", ""))
+    return {"commit": (tag_object.get("object") or {}).get("sha"), "orchestrator": found[0] if len(found) == 1 else None}
+
+
+def tree_of(gh, repo, commit):
+    return gh.get(f"repos/{repo}/git/commits/{commit}")["tree"]["sha"]
+
+
+def estate_plan_package(gh, package):
+    """Read-only: the commit to tag and every check a release would make before acting."""
+    name = package["name"]
+    pins = package.get("pins")
+    require(pins is not None, f"{name}: not pinned yet (run: release.py estate pin {name} --run <RC CI run>)")
+    kind = ESTATE_KIND[package["kind"]]
+    repo = package["repo"]
+    head = gh.get(f"repos/{repo}/commits/{package['branch']}")["sha"]
+    require(tree_of(gh, repo, head) == tree_of(gh, repo, pins["source_sha"]),
+            f"{name}: {package['branch']} ({head[:12]}) does not have the reviewed tree of {pins['source_sha'][:12]}; "
+            "merge the release PR (with a merge commit) first")
+    release_mode_matches(gh, package, head)
+    kind.verify_alive(gh, package)
+    found = existing_tag(gh, package)
+    if found is not None:
+        require(found["orchestrator"] is not None,
+                f"{name}: {package['tag']} already exists as a repo release (no Release-Orchestrator line); "
+                "it publishes from its own tag push, not from here")
+        require(tree_of(gh, repo, found["commit"]) == tree_of(gh, repo, pins["source_sha"]),
+                f"{name}: {package['tag']} exists on a commit without the reviewed tree")
+    return {"head": head, "tag": found}
+
+
+def find_dispatched_run(gh, package, orchestrator_run, since, sleep=time.sleep, attempts=20):
+    """The dispatch API may not return the run; its run name carries the orchestrator URL."""
+    path = f"repos/{package['repo']}/actions/workflows/{package['workflow']}/runs?event=workflow_dispatch&per_page=30"
+    for _ in range(attempts):
+        for run in gh.get(path).get("workflow_runs", []):
+            created = run.get("created_at", "")
+            if orchestrator_run in (run.get("display_title") or "") and created >= time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(since - 120)):
+                return run
+        sleep(15)
+    raise EstateError(f"{package['name']}: the dispatched {package['workflow']} run did not appear")
+
+
+def estate_wait_for(gh, package, run_id, minutes, sleep=time.sleep):
+    deadline = time.time() + minutes * 60
+    while True:
+        run = gh.get(f"repos/{package['repo']}/actions/runs/{run_id}")
+        if run.get("status") == "completed":
+            require(run.get("conclusion") == "success",
+                    f"{package['name']}: {package['workflow']} run {run_id} ended {run.get('conclusion')}: "
+                    f"{run.get('html_url')}")
+            return run
+        require(time.time() < deadline, f"{package['name']}: run {run_id} still {run.get('status')} after {minutes} minutes")
+        sleep(30)
+
+
+def estate_release_package(gh, package, orchestrator_run, dry_run, say, minutes=120, sleep=time.sleep,
+                           fetch=estate_http_json):
+    name = package["name"]
+    kind = ESTATE_KIND[package["kind"]]
+    if kind.published(package, fetch):
+        say(f"{name} {package['version']}: already published with the pinned bytes; skipped")
+        return
+    planned = estate_plan_package(gh, package)
+    head, found = planned["head"], planned["tag"]
+    ref = package["tag"]
+    if found is None:
+        if dry_run:
+            ref = package["branch"]
+            say(f"{name}: would tag {package['tag']} on {head[:12]}; rehearsing on {ref}")
+        else:
+            tag_object = gh.post(f"repos/{package['repo']}/git/tags", {
+                "tag": package["tag"], "message": estate_tag_message(package, orchestrator_run),
+                "object": head, "type": "commit"})
+            gh.post(f"repos/{package['repo']}/git/refs", {"ref": f"refs/tags/{package['tag']}", "sha": tag_object["sha"]})
+            say(f"{name}: tagged {package['tag']} on {head[:12]} (annotated, Release-Orchestrator)")
+    else:
+        say(f"{name}: {package['tag']} already exists from {found['orchestrator']}; dispatching again")
+    inputs = {**kind.inputs(package), "dry_run": "true" if dry_run else "false", "orchestrator_run": orchestrator_run}
+    since = time.time()
+    gh.post(f"repos/{package['repo']}/actions/workflows/{package['workflow']}/dispatches", {"ref": ref, "inputs": inputs})
+    run_id = find_dispatched_run(gh, package, orchestrator_run, since, sleep)["id"]
+    say(f"{name}: dispatched {package['workflow']} on {ref}: https://github.com/{package['repo']}/actions/runs/{run_id}")
+    estate_wait_for(gh, package, int(run_id), minutes, sleep)
+    if dry_run:
+        say(f"{name}: rehearsal passed")
+        return
+    for _ in range(30):
+        if kind.published(package, fetch):
+            say(f"{name} {package['version']}: published, and the registry serves the pinned bytes")
+            return
+        sleep(30)
+    raise EstateError(f"{name}: {package['workflow']} succeeded but the registry does not serve {package['version']} yet")
+
+
+def estate_selected(data, only):
+    if not only:
+        return data["packages"]
+    chosen = [p for p in data["packages"] if p["name"] == only]
+    require(chosen, f"no package {only!r} in release.json")
+    return chosen
+
+
+def estate_summary(lines):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("".join(f"- {line}\n" for line in lines))
+
+
+def estate(args, gh=None):
+    """`release.py estate <command>`; returns the exit status. Every line it says
+    also goes to the job summary, and a refusal ends it there."""
+    lines = []
+
+    def say(line):
+        print(line, flush=True)
+        lines.append(line)
+
+    try:
+        if args.estate == "step":
+            if not args.workflow:
+                sys.stdout.write(estate_step_text())
+                return 0
+            path = Path(args.workflow)
+            text = path.read_text(encoding="utf-8")
+            require(ESTATE_CONTRACT in text, f"{path}: declare {ESTATE_CONTRACT!r} (in a comment) and add a step "
+                    f"`- {ESTATE_STEP_NAME}` with a `run: |` block for the step to go in")
+            rewritten = estate_embed_step(text)
+            if rewritten == text:
+                say(f"{path}: the release-mode step is already rab's")
+            else:
+                path.write_text(rewritten, encoding="utf-8")
+                say(f"{path}: wrote rab's release-mode step; commit it")
+            return 0
+        manifest = Path(args.manifest) if args.manifest else root() / ESTATE_MANIFEST
+        data = estate_load(manifest)
+        if args.estate == "check":
+            say(f"{manifest.name} is valid: {data['release']}, {len(data['packages'])} package(s)")
+            return 0
+        if args.estate == "repositories":
+            print(",".join(sorted({p["repo"].split("/", 1)[1] for p in data["packages"]})))
+            return 0
+        gh = gh or EstateGitHub()
+        if args.estate == "pin":
+            package = estate_selected(data, args.name)[0]
+            pins, notes = ESTATE_KIND[package["kind"]].pin(gh, package, args.run)
+            for note in notes:
+                say(f"{package['name']}: {note}")
+            if args.dry_run:
+                say(f"dry run: {manifest.name} not changed")
+            else:
+                package["pins"] = pins
+                estate_save(data, manifest)
+                say(f"wrote {manifest.name}: commit it and merge it before releasing")
+        elif args.estate == "plan":
+            for package in data["packages"]:
+                if package.get("pins") is None:
+                    say(f"{package['name']}: not pinned; skipped by a release")
+                    continue
+                planned = estate_plan_package(gh, package)
+                state = "absent" if planned["tag"] is None else f"exists ({planned['tag']['orchestrator']})"
+                say(f"{package['name']} {package['version']}: tag {package['tag']} {state}; "
+                    f"would release {package['branch']} at {planned['head'][:12]}")
+        elif args.estate == "release":
+            require(ESTATE_ORCHESTRATOR_RUN.match(args.orchestrator_run) is not None,
+                    f"--orchestrator-run must be a run URL of {ESTATE_ORCHESTRATOR}")
+            packages = [p for p in estate_selected(data, args.package) if p.get("pins") is not None]
+            require(packages, "nothing is pinned: run release.py estate pin first")
+            say(f"{'Rehearsal' if args.dry_run else 'Release'} {data['release']}: "
+                + ", ".join(p["name"] for p in packages))
+            for package in packages:
+                estate_release_package(gh, package, args.orchestrator_run, args.dry_run, say, args.wait_minutes)
+    except (RuntimeError, ValueError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        estate_summary([*lines, f"**Refused:** {error}"])
+        return 1
+    estate_summary(lines)
+    return 0
+
+
+def estate_parser(commands):
+    """The `estate` subcommands, on main's parser."""
+    estate_cmd = commands.add_parser("estate", help="release packages of several repositories from release.json")
+    sub = estate_cmd.add_subparsers(dest="estate", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--manifest", help=f"the estate manifest (default: {ESTATE_MANIFEST} at the repository root)")
+    sub.add_parser("check", parents=[common], help="validate the manifest")
+    sub.add_parser("repositories", parents=[common], help="comma list of repository names (for the App token)")
+    sub.add_parser("plan", parents=[common], help="what a release would do, read-only")
+    pinner = sub.add_parser("pin", parents=[common], help="pin NAME to a passed release-branch CI run")
+    pinner.add_argument("name")
+    pinner.add_argument("--run", type=int, required=True)
+    pinner.add_argument("--dry-run", action="store_true")
+    releaser = sub.add_parser("release", parents=[common], help="tag and dispatch each pinned package, in order")
+    releaser.add_argument("--orchestrator-run", required=True)
+    releaser.add_argument("--package")
+    releaser.add_argument("--dry-run", action="store_true")
+    releaser.add_argument("--wait-minutes", type=int, default=120)
+    stepper = sub.add_parser("step", help="print the release-mode step, or write it into a package's workflow")
+    stepper.add_argument("--workflow", help="a publish.yml whose release-mode step to rewrite in place")
+
+
+# ---------------------------------------------------------------------------
+# Signed indexes (rab.yml `indexes:`)
+#
+# A signed index is a JSON document that clients trust only with its detached
+# signature: generalised from the rs-rich plugin marketplace, whose formats it
+# keeps byte for byte. The index carries a `serial` that only grows (rollback
+# protection) and an `expires` time (freeze protection); the signature's
+# trusted comment repeats the serial. Keys come in generations,
+# `keys/keys-N.json`, each a main key (signs indexes) and a backup key (signs
+# only the next generation, `keys-N.json.backup.minisig`, with the main key's
+# `keys-N.json.main.minisig` beside it for a planned rotation). See
+# docs/indexes.md for the threat model.
+
+INDEX_FIELDS = ("name", "file", "signature", "build", "signer", "keys", "serial", "expires_after", "resign_every",
+                "warn_before", "environment", "deploy", "url", "comment_prefix")
+INDEX_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+DURATION = re.compile(r"([1-9][0-9]*)([hdw])")
+DURATION_UNITS = {"h": 3600, "d": 86400, "w": 7 * 86400}
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+STAMPED = ("serial", "generated", "expires")  # the fields rab writes; the rest is the build's
+KEYS_FILE = re.compile(r"keys-([1-9][0-9]*)\.json")
+KEYS_SCHEMA_VERSION = 1
+# The secret half of the signing key and its password: read from the
+# environment only, kept out of the build's environment, never printed.
+MINISIGN_KEY_ENV = "RAB_MINISIGN_KEY"
+MINISIGN_PASSWORD_ENV = "RAB_MINISIGN_PASSWORD"
+ALERT_MARKER = "<!-- rab-index-alert: {name} -->"
+# A run of the signing workflow that has not started signing: waiting for an
+# environment's approval, or queued behind one that is.
+STALE_RUN_STATES = ("waiting", "pending", "queued", "requested")
+
+
+class IndexProblem(ValueError):
+    """An index, signature or key chain that must not be trusted."""
+
+
+def duration(text):
+    """'30d', '12h' or '2w' as a timedelta."""
+    import datetime
+    found = DURATION.fullmatch(str(text).strip()) if isinstance(text, str) else None
+    if not found:
+        raise ValueError(f"{text!r} is not a duration (a whole number of hours, days or weeks: 12h, 30d, 2w)")
+    return datetime.timedelta(seconds=int(found[1]) * DURATION_UNITS[found[2]])
+
+
+def human(delta):
+    """A timedelta as '6d 3h', '45m' or '-2d 1h' (in the past)."""
+    seconds = int(delta.total_seconds())
+    sign, seconds = ("-" if seconds < 0 else ""), abs(seconds)
+    days, hours, minutes = seconds // 86400, seconds % 86400 // 3600, seconds % 3600 // 60
+    if days:
+        return f"{sign}{days}d {hours}h"
+    return f"{sign}{hours}h {minutes}m" if hours else f"{sign}{minutes}m"
+
+
+def utcnow():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+
+def parse_stamp(text, what):
+    import datetime
+    try:
+        return datetime.datetime.strptime(text, STAMP).replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        raise IndexProblem(f"{what}: {text!r} is not a UTC time like 2026-12-01T21:57:23Z") from None
+
+
+@dataclass(frozen=True)
+class Index:
+    name: str
+    file: str
+    signature: str
+    keys: str
+    build: str = ""
+    signer: str = "minisign"
+    serial: bool = True
+    expires_after: object = None
+    resign_every: object = None
+    warn_before: object = None
+    environment: str = ""
+    deploy: tuple = ()
+    url: str = ""
+    comment_prefix: str = ""
+
+    def index_comment(self, serial):
+        """The signature's trusted comment: `<prefix> index serial=N`."""
+        return f"{self.comment_prefix} index serial={serial}" if self.serial else f"{self.comment_prefix} index"
+
+    def keys_comment(self, generation):
+        """A rotation's trusted comment: `<prefix> keys generation=N`."""
+        return f"{self.comment_prefix} keys generation={generation}"
+
+    @property
+    def signature_url(self):
+        return self.url.rsplit("/", 1)[0] + "/" + PurePosixPath(self.signature).name if self.url else ""
+
+
+def _relative(value):
+    return (isinstance(value, str) and value and not value.startswith("/") and "\\" not in value
+            and ".." not in PurePosixPath(value).parts)
+
+
+def index_errors(data, read=None):
+    """Every way rab.yml's `indexes:` is wrong, as messages ([] when it has none)."""
+    entries = data.get("indexes")
+    if entries is None:
+        return []
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return ["indexes: must be a list of mappings"]
+    sites = data.get("sites")
+    site_names = {s.get("name") for s in sites if isinstance(s, dict)} if isinstance(sites, list) else None
+    errors, names = [], set()
+    for number, entry in enumerate(entries, 1):
+        name = entry.get("name")
+        where = f"indexes: {name}" if isinstance(name, str) else f"indexes: entry {number}"
+        if not isinstance(name, str) or not INDEX_NAME.fullmatch(name):
+            errors.append(f"{where}: name must be lower-case letters, digits and hyphens")
+        elif name in names:
+            errors.append(f"{where}: listed twice")
+        names.add(name)
+        unknown = sorted(set(entry) - set(INDEX_FIELDS))
+        if unknown:
+            errors.append(f"{where}: unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
+                          f"(an index takes {', '.join(INDEX_FIELDS)})")
+        for key in ("file", "keys"):
+            if not _relative(entry.get(key)):
+                errors.append(f"{where}: {key} must be a path relative to the repository root")
+        if "signature" in entry and not _relative(entry["signature"]):
+            errors.append(f"{where}: signature must be a path relative to the repository root")
+        signer = entry.get("signer", "minisign")
+        if signer == "cosign":
+            errors.append(f"{where}: signer cosign is not supported yet (the signer is an adapter, SIGNERS in "
+                          "release.py; minisign is the one there is)")
+        elif signer not in SIGNERS:
+            errors.append(f"{where}: unknown signer {signer!r} (use {', '.join(sorted(SIGNERS))})")
+        for key in ("build", "environment", "comment_prefix"):
+            if key in entry and (not isinstance(entry[key], str) or not entry[key].strip()):
+                errors.append(f"{where}: {key} must be a non-empty string")
+        if isinstance(entry.get("comment_prefix"), str) and ("\n" in entry["comment_prefix"]
+                                                              or "\r" in entry["comment_prefix"]):
+            errors.append(f"{where}: comment_prefix must be one line")
+        if "serial" in entry and not isinstance(entry["serial"], bool):
+            errors.append(f"{where}: serial must be true or false")
+        times = {}
+        for key, default in (("expires_after", "30d"), ("resign_every", "7d"), ("warn_before", "7d")):
+            try:
+                times[key] = duration(entry.get(key, default))
+            except ValueError as error:
+                errors.append(f"{where}: {key}: {error}")
+        if len(times) == 3:
+            import datetime
+            if not datetime.timedelta(hours=1) <= times["expires_after"] <= datetime.timedelta(days=365):
+                errors.append(f"{where}: expires_after must be between 1h and 365d")
+            elif times["resign_every"] + times["warn_before"] >= times["expires_after"]:
+                errors.append(f"{where}: resign_every ({entry.get('resign_every', '7d')}) plus warn_before "
+                              f"({entry.get('warn_before', '7d')}) must be less than expires_after "
+                              f"({entry.get('expires_after', '30d')}), or every index would be in the alert window "
+                              "before it is re-signed")
+        url = entry.get("url")
+        if url is not None and (not isinstance(url, str) or not re.fullmatch(r"https://[^\s/]+/\S*", url)
+                                or url.endswith("/")):
+            errors.append(f"{where}: url must be the https:// URL the index is served at")
+        deploy = entry.get("deploy", [])
+        if not isinstance(deploy, list) or not all(isinstance(d, str) for d in deploy):
+            errors.append(f"{where}: deploy must be a list of site names")
+        elif deploy and site_names is None:
+            errors.append(f"{where}: deploy names {', '.join(deploy)}, but {CONFIG} has no sites:")
+        else:
+            for site in deploy:
+                if site not in site_names:
+                    errors.append(f"{where}: deploy names site {site!r}, which sites: does not list")
+        if read is not None and _relative(entry.get("keys")) and (signer in SIGNERS):
+            try:
+                read(f"{entry['keys'].rstrip('/')}/keys-1.json")
+            except (OSError, KeyError, subprocess.CalledProcessError):
+                errors.append(f"{where}: {entry['keys'].rstrip('/')}/keys-1.json is missing (the first key "
+                              "generation, which clients trust as the root)")
+    return errors
+
+
+def indexes_of(data):
+    """rab.yml's `indexes:` as Index objects; ValueError when they are wrong."""
+    if errors := index_errors(data):
+        raise ValueError("\n".join(errors))
+    found = []
+    for entry in data.get("indexes") or []:
+        found.append(Index(
+            name=entry["name"], file=entry["file"], signature=entry.get("signature", entry["file"] + ".minisig"),
+            keys=entry["keys"].rstrip("/"), build=entry.get("build", ""), signer=entry.get("signer", "minisign"),
+            serial=entry.get("serial", True), expires_after=duration(entry.get("expires_after", "30d")),
+            resign_every=duration(entry.get("resign_every", "7d")), warn_before=duration(entry.get("warn_before", "7d")),
+            environment=entry.get("environment", ""), deploy=tuple(entry.get("deploy", ())), url=entry.get("url", ""),
+            comment_prefix=entry.get("comment_prefix", entry["name"])))
+    return found
+
+
+def config_data(read):
+    """rab.yml as a mapping, or None when it cannot be read (load says why)."""
+    try:
+        return parse_config(read_config(read)[1])
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError):
+        return None
+
+
+def without_packages(data):
+    """A rab.yml with no packages, only indexes (or sites): valid, and only those are checked."""
+    return bool(data) and not data.get("packages") and bool(data.get("indexes") or data.get("sites"))
+
+
+def pick_index(indexes, name):
+    if not indexes:
+        raise ValueError(f"{CONFIG} declares no indexes")
+    if name is None:
+        if len(indexes) > 1:
+            raise ValueError(f"{CONFIG} declares {len(indexes)} indexes: name one with --name "
+                             f"({', '.join(i.name for i in indexes)})")
+        return indexes[0]
+    for index in indexes:
+        if index.name == name:
+            return index
+    raise ValueError(f"{CONFIG} declares no index {name!r} (it has {', '.join(i.name for i in indexes)})")
+
+
+# Ed25519 (RFC 8032), verification only, so that checking a signature needs
+# nothing installed. Signing is the signer's job (the minisign binary).
+
+_P = 2 ** 255 - 19
+_Q = 2 ** 252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _ed_add(a, b):
+    x = (a[1] - a[0]) * (b[1] - b[0]) % _P
+    y = (a[1] + a[0]) * (b[1] + b[0]) % _P
+    c = 2 * a[3] * b[3] * _D % _P
+    d = 2 * a[2] * b[2] % _P
+    e, f, g, h = y - x, d - c, d + c, y + x
+    return e * f % _P, g * h % _P, f * g % _P, e * h % _P
+
+
+def _ed_mul(scalar, point):
+    result = (0, 1, 1, 0)
+    while scalar:
+        if scalar & 1:
+            result = _ed_add(result, point)
+        point = _ed_add(point, point)
+        scalar >>= 1
+    return result
+
+
+def _ed_x(y, sign):
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P)
+    if x2 % _P == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P:
+        return None
+    return _P - x if (x & 1) != sign else x
+
+
+_G_Y = 4 * pow(5, _P - 2, _P) % _P
+_G = (_ed_x(_G_Y, 0), _G_Y, 1, _ed_x(_G_Y, 0) * _G_Y % _P)
+
+
+def _ed_point(encoded):
+    y = int.from_bytes(encoded, "little")
+    sign, y = y >> 255, y & ((1 << 255) - 1)
+    x = _ed_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def _ed_equal(a, b):
+    return (a[0] * b[2] - b[0] * a[2]) % _P == 0 and (a[1] * b[2] - b[1] * a[2]) % _P == 0
+
+
+def ed25519_verify(public, message, signature):
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    point, r = _ed_point(public), _ed_point(signature[:32])
+    s = int.from_bytes(signature[32:], "little")
+    if point is None or r is None or s >= _Q:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(), "little") % _Q
+    return _ed_equal(_ed_mul(s, _G), _ed_add(r, _ed_mul(h, point)))
+
+
+# minisign's formats: a public key is base64 of "Ed", the 8-byte key number
+# and the 32-byte key; a signature file is an untrusted comment, base64 of
+# "ED" (the message pre-hashed with BLAKE2b-512), the key number and the
+# signature, the trusted comment, and base64 of the signature over the first
+# signature and the trusted comment. A key id prints as minisign prints it:
+# the key number as a little-endian integer, 16 upper-case hex digits.
+
+def key_id(number):
+    return number[::-1].hex().upper()
+
+
+def minisign_public(text):
+    """(key id, 32-byte key) of a minisign public key: its base64 line, or a whole .pub file."""
+    lines = [line.strip() for line in str(text).replace("\r", "").split("\n")]
+    lines = [line for line in lines if line and not line.startswith("untrusted comment:")]
+    try:
+        raw = base64.b64decode(lines[0], validate=True) if len(lines) == 1 else b""
+    except ValueError:
+        raw = b""
+    if len(raw) != 42 or raw[:2] != b"Ed":
+        raise IndexProblem("not a minisign public key (one base64 line of 56 characters, starting RW)")
+    return key_id(raw[2:10]), raw[10:]
+
+
+def minisign_signature(text):
+    """{key_id, signature, comment, global} of a .minisig file's text."""
+    lines = str(text).replace("\r", "").split("\n")
+    if len(lines) < 4 or not lines[0].startswith("untrusted comment:") \
+            or not lines[2].startswith("trusted comment: "):
+        raise IndexProblem("not a minisign signature (untrusted comment, signature, trusted comment, "
+                           "global signature)")
+    try:
+        raw, overall = base64.b64decode(lines[1], validate=True), base64.b64decode(lines[3], validate=True)
+    except ValueError:
+        raise IndexProblem("not a minisign signature: a signature line is not base64") from None
+    if len(raw) != 74 or len(overall) != 64:
+        raise IndexProblem("not a minisign signature: wrong length")
+    if raw[:2] != b"ED":
+        raise IndexProblem("the signature uses minisign's legacy unhashed algorithm (Ed); sign with a current "
+                           "minisign, which pre-hashes (ED)")
+    return {"key_id": key_id(raw[2:10]), "signature": raw[10:], "comment": lines[2][len("trusted comment: "):],
+            "global": overall}
+
+
+def minisign_verify(public, data, signature_text, comment=None):
+    """Check a .minisig over `data` by the public key `public` (base64), and,
+    when given, its trusted comment. Returns the trusted comment."""
+    want, key = minisign_public(public)
+    parsed = minisign_signature(signature_text)
+    if parsed["key_id"] != want:
+        raise IndexProblem(f"signed by key {parsed['key_id']}, not by {want}")
+    if not ed25519_verify(key, hashlib.blake2b(data, digest_size=64).digest(), parsed["signature"]):
+        raise IndexProblem(f"the signature by {want} does not match the file")
+    if not ed25519_verify(key, parsed["signature"] + parsed["comment"].encode("utf-8"), parsed["global"]):
+        raise IndexProblem(f"the trusted comment is not signed by {want}")
+    if comment is not None and parsed["comment"] != comment:
+        raise IndexProblem(f"the trusted comment is {parsed['comment']!r}, not {comment!r}")
+    return parsed["comment"]
+
+
+# The key chain
+
+@dataclass(frozen=True)
+class KeyGeneration:
+    generation: int
+    main: tuple    # (id, base64 public key)
+    backup: tuple
+    revoked: tuple
+    accepted: str  # "root", "planned" or "main key replaced"
+
+
+def keys_document(text, where):
+    """A keys-N.json document, checked as the client checks it."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise IndexProblem(f"{where}: not JSON ({error})") from None
+    if not isinstance(data, dict):
+        raise IndexProblem(f"{where}: not a JSON object")
+    if data.get("schema_version") != KEYS_SCHEMA_VERSION:
+        raise IndexProblem(f"{where}: schema_version must be {KEYS_SCHEMA_VERSION}")
+    generation = data.get("generation")
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+        raise IndexProblem(f"{where}: generation must be a positive integer")
+    keys = {}
+    for which in ("main", "backup"):
+        entry = data.get(which)
+        if not isinstance(entry, dict) or not isinstance(entry.get("public_key"), str):
+            raise IndexProblem(f"{where}: {which}.public_key is missing")
+        try:
+            own, _ = minisign_public(entry["public_key"])
+        except IndexProblem as error:
+            raise IndexProblem(f"{where}: {which}: {error}") from None
+        declared = entry.get("id")
+        if not isinstance(declared, str) or not re.fullmatch(r"[0-9A-Fa-f]{16}", declared):
+            raise IndexProblem(f"{where}: {which}.id must be 16 hex digits")
+        if declared.upper() != own:
+            raise IndexProblem(f"{where}: {which}.id is {declared}, but the key's own id is {own}")
+        keys[which] = (own, entry["public_key"])
+    if keys["main"][0] == keys["backup"][0]:
+        raise IndexProblem(f"{where}: the main and backup keys are the same key")
+    revoked = data.get("revoked", [])
+    if not isinstance(revoked, list) or not all(isinstance(r, str) and re.fullmatch(r"[0-9A-Fa-f]{16}", r)
+                                                for r in revoked):
+        raise IndexProblem(f"{where}: revoked must be a list of 16-hex-digit key ids")
+    revoked = tuple(r.upper() for r in revoked)
+    for which in ("main", "backup"):
+        if keys[which][0] in revoked:
+            raise IndexProblem(f"{where}: revoked: {keys[which][0]} is one of this generation's keys")
+    return generation, keys["main"], keys["backup"], revoked
+
+
+def key_chain(index, base):
+    """Every generation in `keys/`, each accepted against the one before as the
+    client accepts it: generation 1 is the root (clients have it compiled in);
+    N+1 is signed by N's backup key, and by N's main key too unless it revokes
+    N's main key (a lost or leaked main key), keeping the backup key."""
+    directory = Path(base) / index.keys
+    numbers = sorted(int(m[1]) for p in directory.glob("keys-*.json") if (m := KEYS_FILE.fullmatch(p.name)))
+    if not numbers:
+        raise IndexProblem(f"{index.keys}/ has no keys-1.json")
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise IndexProblem(f"{index.keys}/ has generations {numbers}: they must run 1, 2, 3 ... with no gap")
+    chain = []
+    for number in numbers:
+        name = f"{index.keys}/keys-{number}.json"
+        data = (directory / f"keys-{number}.json").read_bytes()
+        generation, main, backup, revoked = keys_document(data, name)
+        if generation != number:
+            raise IndexProblem(f"{name}: generation is {generation}, not {number}")
+        if number == 1:
+            chain.append(KeyGeneration(1, main, backup, revoked, "root"))
+            continue
+        before, comment = chain[-1], index.keys_comment(number)
+        signatures = {which: directory / f"keys-{number}.json.{which}.minisig" for which in ("main", "backup")}
+        if not signatures["backup"].is_file():
+            raise IndexProblem(f"{name}.backup.minisig is missing: generation {number - 1}'s backup key signs "
+                               "every rotation")
+        try:
+            minisign_verify(before.backup[1], data, signatures["backup"].read_text(encoding="utf-8"), comment)
+        except IndexProblem as error:
+            raise IndexProblem(f"{name}.backup.minisig: {error}") from None
+        if signatures["main"].is_file():
+            try:
+                minisign_verify(before.main[1], data, signatures["main"].read_text(encoding="utf-8"), comment)
+            except IndexProblem as error:
+                raise IndexProblem(f"{name}.main.minisig: {error}") from None
+        carried = revoked + tuple(r for r in before.revoked if r not in revoked)
+        for which, key in (("main", main), ("backup", backup)):
+            if key[0] in carried:
+                raise IndexProblem(f"{name}: its {which} key {key[0]} was revoked; a revoked key never comes back")
+        if signatures["main"].is_file():
+            accepted = "planned"
+        else:
+            if before.main[0] not in carried or main[0] == before.main[0]:
+                raise IndexProblem(f"{name}.main.minisig is missing: without generation {number - 1}'s main key, "
+                                   f"generation {number} must revoke it ({before.main[0]}) and replace it")
+            if backup[0] != before.backup[0]:
+                raise IndexProblem(f"{name}: the backup key cannot be replaced without the main key's signature")
+            accepted = "main key replaced"
+        chain.append(KeyGeneration(number, main, backup, carried, accepted))
+    return chain
+
+
+# The index itself
+
+def index_document(data, index, where):
+    try:
+        document = json.loads(data)
+    except ValueError as error:
+        raise IndexProblem(f"{where}: not JSON ({error})") from None
+    if not isinstance(document, dict):
+        raise IndexProblem(f"{where}: not a JSON object")
+    if index.serial:
+        serial = document.get("serial")
+        if not isinstance(serial, int) or isinstance(serial, bool) or serial < 1:
+            raise IndexProblem(f"{where}: serial is not a positive integer")
+    generated = parse_stamp(document.get("generated"), f"{where}: generated")
+    expires = parse_stamp(document.get("expires"), f"{where}: expires")
+    if expires <= generated:
+        raise IndexProblem(f"{where}: expires is not after generated")
+    return document, generated, expires
+
+
+def index_state(index, base, data=None, signature=None, now=None, chain=None, where=None):
+    """Verify an index (the committed one, or `data` and `signature` as
+    served) against the newest key generation's main key, as the client
+    does. Returns what it found; raises IndexProblem when it must not be
+    trusted. Expiry is reported (`expired`, `left`), not raised."""
+    base = Path(base)
+    where = where or index.file
+    chain = chain or key_chain(index, base)
+    newest = chain[-1]
+    if data is None:
+        path = base / index.file
+        if not path.is_file():
+            raise IndexProblem(f"{index.file} does not exist yet: sign it (release.py index sign)")
+        data = path.read_bytes()
+    if signature is None:
+        path = base / index.signature
+        if not path.is_file():
+            raise IndexProblem(f"{index.signature} does not exist: sign the index (release.py index sign)")
+        signature = path.read_text(encoding="utf-8")
+    if isinstance(signature, bytes):
+        signature = signature.decode("utf-8", errors="replace")
+    signer = minisign_signature(signature)["key_id"]
+    if signer in newest.revoked:
+        raise IndexProblem(f"{where} is signed by {signer}, a revoked key")
+    if signer != newest.main[0]:
+        older = [g.generation for g in chain if g.main[0] == signer]
+        hint = (f": generation {older[0]}'s main key; generation {newest.generation} is newer, so sign again "
+                "with its main key" if older else "")
+        raise IndexProblem(f"{where} is signed by {signer}, not by generation {newest.generation}'s main key "
+                           f"{newest.main[0]}{hint}")
+    try:
+        comment = minisign_verify(newest.main[1], data, signature)
+    except IndexProblem as error:
+        raise IndexProblem(f"{where}: {error}") from None
+    document, generated, expires = index_document(data, index, where)
+    if comment != index.index_comment(document.get("serial")):
+        raise IndexProblem(f"{where}: the trusted comment is {comment!r}, but the index says "
+                           f"{index.index_comment(document.get('serial'))!r}")
+    now = now or utcnow()
+    return {"serial": document.get("serial"), "generated": generated, "expires": expires, "left": expires - now,
+            "age": now - generated, "expired": now >= expires, "key_id": signer,
+            "generation": newest.generation, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def describe_state(index, state):
+    serial = f"serial {state['serial']}, " if index.serial else ""
+    when = (f"EXPIRED {human(-state['left'])} ago" if state["expired"] else f"expires in {human(state['left'])}")
+    return (f"{index.name}: {serial}signed {state['generated'].strftime(STAMP)} by {state['key_id']} "
+            f"(generation {state['generation']}'s main key), {when} ({state['expires'].strftime(STAMP)})")
+
+
+def stamped(document, index, serial, now):
+    """The built document with rab's fields set: `serial` (when the index has
+    one), `generated` and `expires`. Fields the build wrote keep their place;
+    missing ones go after `schema_version` (else first), as the marketplace's
+    index has them."""
+    fields = {"generated": now.strftime(STAMP), "expires": (now + index.expires_after).strftime(STAMP)}
+    if index.serial:
+        fields = {"serial": serial, **fields}
+    missing = {k: v for k, v in fields.items() if k not in document}
+    result = {} if "schema_version" in document else dict(missing)
+    for key, value in document.items():
+        result[key] = fields.get(key, value)
+        if key == "schema_version":
+            result.update(missing)
+    return result
+
+
+def index_bytes(document):
+    """An index as written: two-space JSON and a newline (the marketplace's format)."""
+    return (json.dumps(document, indent=2) + "\n").encode("utf-8")
+
+
+def content_of(document):
+    return {k: v for k, v in document.items() if k not in STAMPED}
+
+
+def secretless_env():
+    return {k: v for k, v in os.environ.items() if k not in (MINISIGN_KEY_ENV, MINISIGN_PASSWORD_ENV)}
+
+
+def run_build(index, base, runner=None):
+    """The index's `build` command, in bash at the repository root, without the
+    signing secrets in its environment."""
+    print(f"$ {index.build}", flush=True)
+    (runner or subprocess.run)(bash_command(index.build), cwd=base, env=secretless_env(), check=True)
+
+
+class MinisignSigner:
+    """Signs with the minisign binary. The secret key (the text of the
+    minisign `.key` file) and its password come from the environment only:
+    RAB_MINISIGN_KEY and RAB_MINISIGN_PASSWORD. The key, which minisign keeps
+    encrypted with the password, is written for minisign's -s to a private
+    temporary file that is removed at once; a key that is not encrypted is
+    refused. The password goes to minisign on standard input. Neither is ever
+    printed: an error describes only the key's shape."""
+
+    name = "minisign"
+
+    def __init__(self, env=None, runner=None, tool="minisign"):
+        env = os.environ if env is None else env
+        self._key, self._password = env.get(MINISIGN_KEY_ENV, ""), env.get(MINISIGN_PASSWORD_ENV, "")
+        self._runner, self._tool = runner or subprocess.run, tool
+
+    def secret_key(self):
+        """The key as minisign reads it (an untrusted comment and the base64
+        line), from a paste that may have CRs, blank lines or no comment."""
+        lines = [line.strip() for line in self._key.replace("\r", "").split("\n")]
+        lines = [line for line in lines if line]
+        if not lines:
+            raise RuntimeError(f"{MINISIGN_KEY_ENV} is not set: the signing job needs the main key's secret half "
+                               "(the whole minisign .key file) in it, from the protected environment's secret")
+        comment = next((line for line in lines if line.startswith("untrusted comment:")), None)
+        body = [line for line in lines if not line.startswith("untrusted comment:")]
+        shape = (f"{len(lines)} non-empty line(s), comment line {'present' if comment else 'missing'}, "
+                 f"{len(body)} key line(s) of {[len(line) for line in body]} characters")
+        raw = b""
+        if len(body) == 1 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", body[0]):
+            try:
+                raw = base64.b64decode(body[0], validate=True)
+            except ValueError:
+                raw = b""
+        # A secret key is 158 bytes (212 base64 characters); a public key, 42.
+        if len(raw) != 158 or raw[:2] != b"Ed":
+            raise RuntimeError(f"{MINISIGN_KEY_ENV} is not a minisign secret key: {shape}. Paste the whole .key "
+                               "file (an untrusted comment line, then one base64 line of 212 characters), not "
+                               "the .pub file")
+        if raw[2:4] != b"Sc":
+            raise RuntimeError(f"{MINISIGN_KEY_ENV} is a minisign secret key that is not encrypted with a "
+                               "password; rab does not write an unencrypted key to disk. Encrypt it "
+                               "(minisign -C) or make a new one with a password")
+        if not self._password:
+            raise RuntimeError(f"{MINISIGN_PASSWORD_ENV} is not set: the key is encrypted with a password")
+        return (comment or "untrusted comment: minisign encrypted secret key") + "\n" + body[0] + "\n"
+
+    def sign(self, path, signature, comment):
+        key = self.secret_key()
+        if not shutil.which(self._tool) and self._runner is subprocess.run:
+            raise RuntimeError(f"{self._tool} is not installed (apt-get install minisign; brew install minisign)")
+        scratch = os.environ.get("RUNNER_TEMP") or None
+        with tempfile.TemporaryDirectory(prefix="rab-sign-", dir=scratch) as directory:
+            os.chmod(directory, 0o700)
+            secret = os.path.join(directory, "main.key")
+            handle = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(handle, "w", encoding="ascii") as out:
+                    out.write(key)
+                result = self._runner([self._tool, "-S", "-s", secret, "-m", str(path), "-x", str(signature),
+                                       "-t", comment], input=self._password.rstrip("\r\n") + "\n",
+                                      capture_output=True, text=True, env=secretless_env())
+            finally:
+                os.unlink(secret)
+        if result.returncode != 0:
+            said = " ".join((result.stderr or "").replace(self._password, "***").split())[-300:] \
+                if self._password else ""
+            raise RuntimeError(f"minisign could not sign {path} (exit {result.returncode}): {said or 'no output'}. "
+                               "Is the password the key's?")
+
+
+SIGNERS = {"minisign": MinisignSigner}
+
+
+def next_serial(path, signature, index):
+    """One above the committed index's serial; 1 when it has never been signed."""
+    if not index.serial:
+        return None
+    if not path.is_file():
+        return 1
+    try:
+        old = json.loads(path.read_bytes()).get("serial")
+    except (ValueError, AttributeError):
+        raise ValueError(f"{index.file}: the committed index is not a JSON object") from None
+    if old is None and not signature.is_file():
+        return 1  # built, never signed
+    if not isinstance(old, int) or isinstance(old, bool) or old < 1:
+        raise ValueError(f"{index.file}: serial is not a positive integer")
+    return old + 1
+
+
+def index_sign(index, base, signer, now=None, runner=None):
+    """Build the index (its `build`, if any), set the next serial, `generated`
+    and `expires`, sign it, and verify the signature with the newest key
+    generation's main key. On any failure the committed files are put back.
+    Returns the new state."""
+    base = Path(base)
+    now = now or utcnow()
+    path, signature = base / index.file, base / index.signature
+    chain = key_chain(index, base)  # a broken chain fails before anything is built or signed
+    saved = {p: p.read_bytes() if p.is_file() else None for p in (path, signature)}
+    try:
+        serial = next_serial(path, signature, index)
+        if index.build:
+            run_build(index, base, runner)
+        if not path.is_file():
+            raise ValueError(f"{index.file} does not exist" + (f" after `{index.build}`" if index.build else
+                                                               ": give the index a build command, or write it"))
+        try:
+            document = json.loads(path.read_bytes())
+        except ValueError as error:
+            raise ValueError(f"{index.file}: not JSON ({error})") from None
+        if not isinstance(document, dict):
+            raise ValueError(f"{index.file}: not a JSON object")
+        path.write_bytes(index_bytes(stamped(document, index, serial, now)))
+        signer.sign(path, signature, index.index_comment(serial))
+        try:
+            state = index_state(index, base, now=now, chain=chain)
+        except IndexProblem as error:
+            raise RuntimeError(f"the new signature does not verify: {error}. If the keys were rotated, the "
+                               "signing secret must be the newest generation's main key") from None
+        if state["serial"] != serial:
+            raise RuntimeError(f"signed serial {state['serial']}, expected {serial}")
+        return state
+    except BaseException:
+        for file, data in saved.items():
+            if data is None:
+                file.unlink(missing_ok=True)
+            else:
+                file.write_bytes(data)
+        raise
+
+
+def index_due(index, base, now=None, runner=None, build=True):
+    """(due, why): whether the index needs signing now. Due when it is
+    unsigned, does not verify, is within `warn_before` of expiring, is older
+    than `resign_every`, or (with `build`) when its build changes it."""
+    base = Path(base)
+    now = now or utcnow()
+    try:
+        state = index_state(index, base, now=now)
+    except IndexProblem as error:
+        return True, f"it does not verify: {error}"
+    if state["expired"]:
+        return True, f"it expired {human(-state['left'])} ago"
+    if state["left"] <= index.warn_before:
+        return True, f"it expires in {human(state['left'])}, within warn_before"
+    if build and index.build:
+        path = base / index.file
+        before = path.read_bytes()
+        try:
+            run_build(index, base, runner)
+            built = json.loads(path.read_bytes())
+        except ValueError as error:
+            raise ValueError(f"{index.file} after `{index.build}`: not JSON ({error})") from None
+        finally:
+            path.write_bytes(before)
+        if not isinstance(built, dict) or content_of(built) != content_of(json.loads(before)):
+            return True, "its build changes it (the listings changed)"
+    if state["age"] >= index.resign_every:
+        return True, f"it was signed {human(state['age'])} ago; it is re-signed every {human(index.resign_every)}"
+    return False, (f"serial {state['serial']} signed {human(state['age'])} ago, expires in {human(state['left'])}; "
+                   f"next re-sign in {human(index.resign_every - state['age'])}")
+
+
+def index_rotate(index, base, main_pub, backup_pub=None, revoke_main=False):
+    """Write keys-(N+1).json for a new generation, and return (path, the
+    instructions for signing it). Touches no private key."""
+    base = Path(base)
+    numbers = [int(m[1]) for p in (base / index.keys).glob("keys-*.json") if (m := KEYS_FILE.fullmatch(p.name))]
+    newest = max(numbers, default=0)
+    if newest > 1 and not (base / index.keys / f"keys-{newest}.json.backup.minisig").is_file():
+        raise ValueError(f"{index.keys}/keys-{newest}.json already exists and is not signed yet: sign it as "
+                         "`index rotate` said, or delete it to start again")
+    try:
+        chain = key_chain(index, base)
+    except IndexProblem as error:
+        raise ValueError(f"the key chain does not verify, so no generation can follow it: {error}") from None
+    current = chain[-1]
+    number = current.generation + 1
+    path = base / index.keys / f"keys-{number}.json"
+
+    def public(text, what):
+        candidate = Path(text)
+        if not text.startswith("RW") and candidate.is_file():
+            text = candidate.read_text(encoding="utf-8")
+        try:
+            own, _ = minisign_public(text)
+        except IndexProblem as error:
+            raise ValueError(f"{what}: {error}") from None
+        line = next(line.strip() for line in text.replace("\r", "").split("\n")
+                    if line.strip() and not line.startswith("untrusted comment:"))
+        return own, line
+
+    main = public(main_pub, "--main-pub")
+    backup = public(backup_pub, "--backup-pub") if backup_pub else current.backup
+    revoked = list(current.revoked)
+    if revoke_main:
+        if main[0] == current.main[0]:
+            raise ValueError("--revoke-main needs a new main key (--main-pub): the old one is revoked")
+        if backup[0] != current.backup[0]:
+            raise ValueError("a rotation that revokes the main key keeps the backup key: it is the only key that "
+                             "signs it, and the backup key cannot be replaced without the main key")
+        revoked.append(current.main[0])
+    elif main[0] == current.main[0] and backup[0] == current.backup[0]:
+        raise ValueError("the new generation has the same keys as generation "
+                         f"{current.generation}: give a new --main-pub (and --backup-pub to replace that too)")
+    if main[0] == backup[0]:
+        raise ValueError("the main and backup keys must differ")
+    for what, key in (("main", main), ("backup", backup)):
+        if key[0] in revoked:
+            raise ValueError(f"the new {what} key {key[0]} was revoked; a revoked key never comes back")
+    document = {"schema_version": KEYS_SCHEMA_VERSION, "generation": number,
+                "main": {"id": main[0], "public_key": main[1]},
+                "backup": {"id": backup[0], "public_key": backup[1]}, "revoked": revoked}
+    keys_document(json.dumps(document), path.name)  # what the client will check
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    relative = f"{index.keys}/keys-{number}.json"
+    comment = index.keys_comment(number)
+    lines = [f"wrote {relative}: generation {number}, main {main[0]}, backup {backup[0]}"
+             + (f", revoking {current.main[0]}" if revoke_main else ""), "",
+             f"Sign it offline, with generation {current.generation}'s keys "
+             f"(main {current.main[0]}, backup {current.backup[0]}):", ""]
+    if not revoke_main:
+        lines.append(f"  minisign -S -s main.key -m {relative} -x {relative}.main.minisig -t \"{comment}\"")
+    lines += [f"  minisign -S -s backup.key -m {relative} -x {relative}.backup.minisig -t \"{comment}\"", "",
+              f"Then: python3 .github/rab/scripts/release.py index check --name {index.name}",
+              f"commit {relative} and its signature{'s' if not revoke_main else ''} together, and replace the "
+              f"signing environment{' ' + repr(index.environment) if index.environment else ''}'s "
+              f"{MINISIGN_KEY_ENV} and {MINISIGN_PASSWORD_ENV} secrets with the new main key's before the next "
+              "signing run: a run with the old key fails its verification and changes nothing.",
+              "Clients accept the new generation the next time they fetch the keys; the index re-signed by the new "
+              "main key verifies only for clients that have it."]
+    return path, lines
+
+
+def index_deploy(index, base, deploy=None):
+    """Deploy the sites an index names in `deploy:`, once it is signed,
+    through SITE_DEPLOY. Returns a line per site."""
+    deploy = deploy or SITE_DEPLOY
+    lines = []
+    for name in index.deploy:
+        lines += deploy(name, base)
+    return lines
+
+
+def deploy_index_site(name, base):
+    """SITE_DEPLOY: deploy rab.yml's site `name` with `deploy_site` (the
+    `sites:` support), each target in turn, built, rendered, deployed and
+    verified (its `verify:` files fetched back). A GitHub Pages target is not
+    deployed here: Pages deploys only from a workflow, with an OIDC token
+    (the deploy-site action), so its own Pages workflow publishes the signed
+    commit once it lands on the branch. Returns a line per target."""
+    base = Path(base)
+    site = find_site(files_on_disk(base), name)
+    lines = []
+    for target in site.targets:
+        label = f"site {site.name} ({target_name(target)})"
+        if target["kind"] == "github-pages":
+            lines.append(f"{label}: GitHub Pages deploys from its own workflow (the deploy-site action) when the "
+                         "signed index reaches the branch; not deployed here")
+            continue
+        served = deploy_site(site, target, base)
+        lines.append(f"{label}: deployed, served at {served}")
+    return lines
+
+
+# The site deploy an index's `deploy:` calls: a function (site name,
+# repository root) -> lines to print; tests replace it.
+SITE_DEPLOY = deploy_index_site
+
+
+def index_fetch(url):
+    """The bytes served at an https:// URL, asking caches for a fresh copy."""
+    if not url.startswith("https://"):
+        raise ValueError(f"{url}: only https:// URLs are fetched")
+    request = Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+    with urlopen(request, timeout=60) as response:
+        return response.read()
+
+
+def live_state(index, base, fetch=index_fetch, now=None):
+    """(state or None, problem or None) of the index the site serves."""
+    if not index.url:
+        raise ValueError(f"{index.name}: give the index a `url:` (where it is served) to check the live index")
+    try:
+        data, signature = fetch(index.url), fetch(index.signature_url)
+    except (OSError, ValueError) as error:  # URLError and HTTPError are OSErrors
+        return None, f"could not fetch {index.url} or its signature: {error}"
+    try:
+        state = index_state(index, base, data=data, signature=signature, now=now, where=index.url)
+    except IndexProblem as error:
+        return None, f"it does not verify: {error}"
+    return state, (f"it expired {human(-state['left'])} ago" if state["expired"] else None)
+
+
+class IndexGitHub(EstateGitHub):
+    """The GitHub REST API, answering (status, JSON) for every call so that a
+    refusal can be told apart. Tests replace it with recorded responses."""
+
+    def call(self, method, path, body=None):
+        status, _, out = self._request(method, path, body)
+        try:
+            data = json.loads(out) if out.strip() else {}
+        except ValueError:
+            data = {"message": out[:200].decode(errors="replace")}
+        return status, data
+
+
+def api_message(data):
+    return (data.get("message") if isinstance(data, dict) else "") or ""
+
+
+def cancel_stale(gh, repo, run_id):
+    """Cancel the runs of this run's workflow that are older than it and have
+    not started signing (waiting for the environment's approval, or queued),
+    so one forgotten approval cannot block every later re-sign. Returns
+    (cancelled, refused, lines): refused runs could not be cancelled with this
+    token, and the lines say how to fix it."""
+    status, run = gh.call("GET", f"repos/{repo}/actions/runs/{run_id}")
+    if status != 200:
+        raise RuntimeError(f"cannot read this run ({repo} run {run_id}): HTTP {status} {api_message(run)}".rstrip())
+    workflow = run["workflow_id"]
+    stale = {}
+    for state in STALE_RUN_STATES:
+        page = 1
+        while True:
+            status, found = gh.call("GET", f"repos/{repo}/actions/workflows/{workflow}/runs"
+                                           f"?status={state}&per_page=100&page={page}")
+            if status != 200:
+                raise RuntimeError(f"cannot list {state} runs of workflow {workflow}: HTTP {status} "
+                                   f"{api_message(found)}".rstrip())
+            runs = found.get("workflow_runs") or []
+            for other in runs:
+                if other["id"] < run["id"]:
+                    stale[other["id"]] = other
+            if len(runs) < 100:
+                break
+            page += 1
+    cancelled, refused, lines = [], [], []
+    for other_id in sorted(stale):
+        other = stale[other_id]
+        label = (f"run {other_id} ({other.get('status')}, {other.get('event')}, started {other.get('created_at')}, "
+                 f"{other.get('html_url', '')})")
+        status, answer = gh.call("POST", f"repos/{repo}/actions/runs/{other_id}/cancel")
+        if status in (200, 202):
+            cancelled.append(other_id)
+            lines.append(f"cancelled {label}")
+        elif status == 409:
+            lines.append(f"{label} finished meanwhile")
+        elif status in (401, 403, 404):
+            refused.append(other_id)
+            lines.append(f"could not cancel {label}: HTTP {status} {api_message(answer)}".rstrip())
+        else:
+            raise RuntimeError(f"cancelling {label}: HTTP {status} {api_message(answer)}".rstrip())
+    if refused:
+        lines.append(f"{len(refused)} older run(s) still wait and will hold this one back: this job's token "
+                     "cannot cancel runs. Give the job `permissions: actions: write`, or cancel them in the "
+                     "Actions tab.")
+    if not stale:
+        lines.append(f"no older run of this workflow is waiting or queued (this is run {run['id']})")
+    return cancelled, refused, lines
+
+
+def alert_issue(gh, repo, index):
+    """The open alert issue for an index (found by its marker), or None."""
+    marker = ALERT_MARKER.format(name=index.name)
+    page = 1
+    while True:
+        status, issues = gh.call("GET", f"repos/{repo}/issues?state=open&per_page=100&page={page}")
+        if status != 200:
+            raise RuntimeError(f"cannot list {repo}'s issues: HTTP {status} {api_message(issues)}".rstrip())
+        for issue in issues:
+            if "pull_request" not in issue and marker in (issue.get("body") or ""):
+                return issue
+        if len(issues) < 100:
+            return None
+        page += 1
+
+
+def alert_text(index, state, problem, committed):
+    """(title, body) of the alert issue."""
+    if problem:
+        short = ("it cannot be fetched" if problem.startswith("could not fetch") else
+                 "it does not verify" if problem.startswith("it does not verify") else problem)
+        title = f"Signed index {index.name}: {short}"
+    else:
+        title = f"Signed index {index.name} expires in {human(state['left'])}"
+    lines = [ALERT_MARKER.format(name=index.name), "",
+             f"The index served at {index.url} needs attention.", ""]
+    if problem:
+        lines.append(f"**Problem:** {problem}")
+    if state:
+        lines += [f"- serial: {state['serial']}" if index.serial else "- (no serial)",
+                  f"- signed: {state['generated'].strftime(STAMP)} by {state['key_id']}",
+                  f"- expires: {state['expires'].strftime(STAMP)} "
+                  f"({'expired' if state['expired'] else 'in ' + human(state['left'])}; this alert opens "
+                  f"{human(index.warn_before)} before)"]
+    if committed:
+        lines.append(f"- committed index: {committed}")
+    lines += ["", "Clients refuse an expired index. To fix it:", "",
+              f"1. Run the signing workflow (Actions, workflow_dispatch) and approve its run in the "
+              f"`{index.environment or 'signing'}` environment; cancel older runs still waiting for approval.",
+              "2. Check that the site serves the new index (the site's deploy ran).",
+              "3. If the signature does not verify, see the threat model in rab's docs (indexes.md): a key "
+              "rotation, a revoked key or a wrong secret.", "",
+              "This issue is opened and updated by `release.py index alert` and closed by it once a fresh index "
+              "is live."]
+    return title, "\n".join(lines) + "\n"
+
+
+def index_alert(index, base, gh, repo, fetch=index_fetch, now=None):
+    """Open, update or close the index's one alert issue from the live
+    index. Returns (action, problem): action is opened, updated, unchanged,
+    closed or ok; problem says why the live index cannot be trusted (None
+    when it can, though it may be within warn_before of expiring)."""
+    now = now or utcnow()
+    state, problem = live_state(index, base, fetch, now)
+    committed = None
+    try:
+        mine = index_state(index, base, now=now)
+        if index.serial and state and mine["serial"] > state["serial"]:
+            committed = (f"serial {mine['serial']} is committed but the site serves {state['serial']}: "
+                         "has the site deployed it?")
+    except IndexProblem as error:
+        committed = f"does not verify ({error})"
+    attention = problem is not None or state["left"] <= index.warn_before
+    issue = alert_issue(gh, repo, index)
+
+    def refused(status, answer, what):
+        hint = " (give the job `permissions: issues: write`)" if status in (401, 403, 404) else ""
+        raise RuntimeError(f"cannot {what} {repo}'s alert issue: HTTP {status} {api_message(answer)}{hint}")
+
+    if attention:
+        title, body = alert_text(index, state, problem, committed)
+        if issue is None:
+            status, answer = gh.call("POST", f"repos/{repo}/issues", {"title": title, "body": body})
+            if status != 201:
+                refused(status, answer, "open")
+            return "opened", problem
+        if issue.get("title") == title and issue.get("body") == body:
+            return "unchanged", problem
+        status, answer = gh.call("PATCH", f"repos/{repo}/issues/{issue['number']}", {"title": title, "body": body})
+        if status != 200:
+            refused(status, answer, "update")
+        return "updated", problem
+    if issue is None:
+        return "ok", None
+    note = (f"A fresh index is live: {describe_state(index, state)}. Closing." + "\n\n_Closed by `release.py index "
+            "alert`._")
+    status, answer = gh.call("POST", f"repos/{repo}/issues/{issue['number']}/comments", {"body": note})
+    if status != 201:
+        refused(status, answer, "comment on")
+    status, answer = gh.call("PATCH", f"repos/{repo}/issues/{issue['number']}",
+                             {"state": "closed", "state_reason": "completed"})
+    if status != 200:
+        refused(status, answer, "close")
+    return "closed", None
+
+
+def index_check(index, base, now=None):
+    """(errors, lines) for `index check`: the key chain and the committed
+    index verify; expiry is reported, not refused."""
+    lines, errors = [], []
+    try:
+        chain = key_chain(index, base)
+    except IndexProblem as error:
+        return [f"{index.name}: {error}"], lines
+    for generation in chain:
+        lines.append(f"{index.name}: keys generation {generation.generation} ({generation.accepted}): main "
+                     f"{generation.main[0]}, backup {generation.backup[0]}"
+                     + (f", revoked {', '.join(generation.revoked)}" if generation.revoked else ""))
+    try:
+        state = index_state(index, base, now=now, chain=chain)
+        lines.append(describe_state(index, state))
+        if state["expired"] or state["left"] <= index.warn_before:
+            warn_once(f"{index.name}: the committed index "
+                      + ("has expired" if state["expired"] else f"expires in {human(state['left'])}")
+                      + ": sign it (the signing workflow, or release.py index sign)")
+    except IndexProblem as error:
+        errors.append(f"{index.name}: {error}")
+    return errors, lines
+
+
+def index_outputs(**values):
+    target = os.environ.get("GITHUB_OUTPUT")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            for key, value in values.items():
+                handle.write(f"{key}={value}\n")
+
+
+def index_summary(title, lines):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"### {title}\n\n```text\n" + "\n".join(lines) + "\n```\n")
+
+
+def index_parser(commands):
+    """The `index` subcommands, on main's parser."""
+    index_cmd = commands.add_parser("index", help="signed indexes: rab.yml's `indexes:`")
+    sub = index_cmd.add_subparsers(dest="index", required=True)
+    named = argparse.ArgumentParser(add_help=False)
+    named.add_argument("--name", help="the index (needed when rab.yml declares more than one)")
+    sub.add_parser("check", parents=[named], help="the key chain and the committed index verify")
+    sub.add_parser("sign", parents=[named], help="build, set the next serial and expiry, sign and verify")
+    verifier = sub.add_parser("verify", parents=[named], help="verify the committed index, or the live one")
+    verifier.add_argument("--live", action="store_true", help="the index served at its `url:`")
+    sub.add_parser("status", parents=[named], help="serial, signer and time to expiry, committed and live")
+    due = sub.add_parser("due", parents=[named], help="whether the index needs signing now (writes `due`)")
+    due.add_argument("--force", action="store_true", help="due whatever its state (a dispatched run)")
+    rotator = sub.add_parser("rotate", parents=[named], help="write the next keys-N.json and how to sign it")
+    rotator.add_argument("--main-pub", required=True, help="the new main key: a minisign .pub file or its RW... line")
+    rotator.add_argument("--backup-pub", help="a new backup key (default: keep the current one)")
+    rotator.add_argument("--revoke-main", action="store_true",
+                         help="the main key is lost or leaked: revoke it; the backup key alone signs")
+    sub.add_parser("alert", parents=[named], help="open, update or close the expiry alert issue (live index)")
+    canceller = sub.add_parser("cancel-stale", help="cancel this workflow's older runs waiting for approval")
+    canceller.add_argument("--run-id", type=int, help="this run (default: GITHUB_RUN_ID)")
+    sub.add_parser("deploy", parents=[named], help="deploy the sites the index names in `deploy:`")
+
+
+def index_main(args, gh=None, fetch=index_fetch, now=None, base=None):
+    """`release.py index ...`. Returns the exit status."""
+    try:
+        base = Path(base) if base else root()
+        if args.index == "cancel-stale":
+            repo, run_id = os.environ.get("GITHUB_REPOSITORY", ""), args.run_id or os.environ.get("GITHUB_RUN_ID")
+            if not repo or not run_id:
+                raise ValueError("cancel-stale runs in Actions (GITHUB_REPOSITORY and GITHUB_RUN_ID), or give "
+                                 "--run-id with GITHUB_REPOSITORY set")
+            cancelled, refused, lines = cancel_stale(gh or IndexGitHub(), repo, int(run_id))
+            for line in lines:
+                print(line, flush=True)
+            if refused:
+                warn_once(lines[-1])
+            index_summary("Older runs of this workflow", lines)
+            index_outputs(cancelled=len(cancelled), refused=len(refused))
+            return 0
+        data = parse_config(read_config(files_on_disk(base))[1])
+        index = pick_index(indexes_of(data), getattr(args, "name", None))
+        if args.index == "check":
+            errors, lines = index_check(index, base, now)
+            print("\n".join(lines))
+            if errors:
+                print("\n".join(errors), file=sys.stderr)
+                return 1
+        elif args.index == "sign":
+            signer = SIGNERS[index.signer]()
+            state = index_sign(index, base, signer, now=now)
+            print(describe_state(index, state))
+            index_outputs(serial=state["serial"] or "", file=index.file, signature=index.signature)
+            index_summary(f"Signed {index.name}", [describe_state(index, state)])
+        elif args.index in ("verify", "status"):
+            lines, failed, live = [], False, getattr(args, "live", False)
+            if args.index == "status" or not live:
+                try:
+                    state = index_state(index, base, now=now)
+                    lines.append("committed: " + describe_state(index, state))
+                    failed = state["expired"]
+                except IndexProblem as error:
+                    lines.append(f"committed: {index.name}: {error}")
+                    failed = True
+            if live or (args.index == "status" and index.url):
+                state, problem = live_state(index, base, fetch, now)
+                lines.append(f"live ({index.url}): " + (describe_state(index, state) if state else index.name)
+                             + (f": {problem}" if problem else ""))
+                failed = failed or problem is not None
+            if args.index == "status":
+                due, why = index_due(index, base, now, build=False)
+                lines.append(f"due: {'yes' if due else 'no'}: {why}")
+                print("\n".join(lines))
+                return 0
+            print("\n".join(lines))
+            return 1 if failed else 0
+        elif args.index == "due":
+            due, why = (True, "forced") if args.force else index_due(index, base, now)
+            print(f"{index.name}: {'due' if due else 'not due'}: {why}")
+            index_outputs(due="true" if due else "false")
+            index_summary(f"{index.name}: {'due' if due else 'not due'}", [why])
+        elif args.index == "rotate":
+            _, lines = index_rotate(index, base, args.main_pub, args.backup_pub, args.revoke_main)
+            print("\n".join(lines))
+        elif args.index == "alert":
+            repo = os.environ.get("GITHUB_REPOSITORY", "")
+            if not repo:
+                raise ValueError("alert needs GITHUB_REPOSITORY (owner/name), set in Actions")
+            action, problem = index_alert(index, base, gh or IndexGitHub(), repo, fetch, now)
+            print(f"{index.name}: alert issue {action}" + (f": {problem}" if problem else ""))
+            index_outputs(alert=action)
+            if problem:
+                print(f"error: the live index cannot be trusted: {problem}", file=sys.stderr)
+                return 1
+        elif args.index == "deploy":
+            lines = index_deploy(index, base)
+            print("\n".join(lines) if lines else f"{index.name} deploys no sites")
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="release.py", description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", action="version", version=f"rab {VERSION}")
@@ -3228,7 +6477,13 @@ def main(argv=None):
     checker.add_argument("--publish-dry-run", action="store_true",
                          help="also run `cargo publish --dry-run` over the crates.io packages (builds them; for CI)")
     commands.add_parser("sync")
-    commands.add_parser("status")
+    pinner = commands.add_parser("pin")
+    pinner.add_argument("--run", required=True, type=int, help="the successful CI run whose artifacts to pin")
+    pinner.add_argument("--package", help="pin only this package's ci-artifacts")
+    pinner.add_argument("--dry-run", action="store_true", help="check and print, but leave rab.yml as it is")
+    stater = commands.add_parser("status")
+    stater.add_argument("--offline", action="store_true",
+                        help=f"do not ask GitHub for rab's latest release (also {OFFLINE}=1)")
     tagger = commands.add_parser("tag")
     tagger.add_argument("--commit")
     tagger.add_argument("--release", dest="wanted")
@@ -3297,12 +6552,28 @@ def main(argv=None):
     recorder.add_argument("--dist", default="dist", help="where the build artifacts were downloaded")
     recorder.add_argument("--out", default="release-record.json")
     recorder.add_argument("--schema", action="store_true", help="print the record's JSON Schema and stop")
+    estate_parser(commands)
+    index_parser(commands)
+    site_parser(commands)
     args = parser.parse_args(argv)
+    if args.command == "estate":
+        return estate(args)
+    if args.command == "index":
+        return index_main(args)
     try:
-        if args.command == "check":
+        if args.command == "site":
+            site_command(args)
+        elif args.command == "check":
+            for warning in dependabot_warnings(root()):
+                warn_once(warning)
             if errors := check(files_on_disk()):
                 print("\n".join(errors), file=sys.stderr)
                 return 1
+            sites = load_sites(files_on_disk())
+            named = f"; sites: {', '.join(s.name for s in sites)}" if sites else ""
+            if not parse_config(read_config(files_on_disk())[1]).get("packages"):
+                print(f"{CONFIG} matches the repository (no packages{named}).")
+                return 0
             release = load(files_on_disk())
             if any(p.registry == "crates.io" for p in release.packages) or (root() / "Cargo.toml").is_file():
                 errors, warnings = crates_io_readiness(release, root(), offline_mode=args.offline or offline())
@@ -3313,10 +6584,17 @@ def main(argv=None):
                 if errors:
                     print("\n".join(errors), file=sys.stderr)
                     return 1
-            print(f"{CONFIG} matches the repository (release {release.name}).")
+            print(f"{CONFIG} matches the repository (release {release.name}{named}).")
         elif args.command == "sync":
             print("\n".join(sync()) or "Nothing to change.")
+        elif args.command == "pin":
+            lines = pin(args.run, args.package, args.dry_run)
+            print("\n".join(lines))
+            print("Nothing written (--dry-run)." if args.dry_run else
+                  f"Wrote {CONFIG}. Commit it on its own (the pin is the only change rule 4 allows after the "
+                  "build), then tag.")
         elif args.command == "status":
+            print("\n".join(latest_lines(offline_mode=args.offline or offline())), flush=True)
             print("\n".join(status_lines()))
         elif args.command == "tag":
             tag(args.commit, args.remote, args.timeout, args.dry_run, args.wanted)
@@ -3376,6 +6654,13 @@ def main(argv=None):
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with open(summary, "a", encoding="utf-8") as handle:
                     handle.write("### Release record\n\n```text\n" + "\n".join(lines) + "\n```\n")
+    except FileNotFoundError as error:
+        # The commands that read rab.yml, in a repository that has none yet.
+        if Path(error.filename or "").name in (CONFIG, OLD_CONFIG):
+            print(f"error: no {CONFIG} in {Path(error.filename).parent}: write one (see Getting started, "
+                  "https://buchochelliq-labs.github.io/release-asset-bundle/getting-started/)", file=sys.stderr)
+            return 1
+        raise
     except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

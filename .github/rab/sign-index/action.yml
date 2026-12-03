@@ -1,0 +1,115 @@
+name: "rab: sign an index"
+description: >-
+  Build one of rab.yml's signed indexes, give it the next serial and a new
+  expiry, sign it with minisign and verify the signature against the newest
+  key generation; then, with a push token, commit the index and its
+  signature and push them. Run it in a job of a protected environment that
+  holds the signing key.
+inputs:
+  name:
+    description: The index, as rab.yml's `indexes:` names it.
+    required: true
+  minisign-key:
+    description: >-
+      The main key's secret half: the whole minisign .key file (encrypted with
+      its password). Pass the environment's secret; it is never printed or
+      written to disk unencrypted.
+    required: true
+  minisign-password:
+    description: The key's password (the environment's secret).
+    required: true
+  push-token:
+    description: >-
+      A token that may push to the branch (a GitHub App's installation token
+      when a ruleset protects it). Empty: sign only, and commit nothing.
+    default: ""
+  branch:
+    description: The branch to push the signed index to.
+    default: main
+  app-slug:
+    description: >-
+      The slug of the GitHub App whose token is push-token (the token action's
+      app-slug output). The commit is then its bot user's, `<slug>[bot]`, with
+      the noreply address GitHub gives it, `<user id>+<slug>[bot]@users.noreply.github.com`;
+      the id is read from the users API. Empty: committer-name and committer-email.
+    default: ""
+  committer-name:
+    description: The commit's author and committer, without app-slug.
+    default: github-actions[bot]
+  committer-email:
+    description: Their email address, without app-slug.
+    default: 41898282+github-actions[bot]@users.noreply.github.com
+outputs:
+  serial:
+    description: The signed index's serial (empty for an index without one).
+    value: ${{ steps.sign.outputs.serial }}
+  pushed:
+    description: '"true" when the signed index was committed and pushed.'
+    value: ${{ steps.push.outputs.pushed }}
+runs:
+  using: composite
+  steps:
+    # release.py reads rab.yml with PyYAML.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m pip install --quiet pyyaml
+        if ! command -v minisign >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+        fi
+        minisign -v
+    # The key and password reach release.py through the environment only;
+    # the index's build runs without them.
+    - id: sign
+      shell: bash
+      env:
+        RAB_MINISIGN_KEY: ${{ inputs.minisign-key }}
+        RAB_MINISIGN_PASSWORD: ${{ inputs.minisign-password }}
+        INDEX: ${{ inputs.name }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$GITHUB_ACTION_PATH/../scripts/release.py" index sign --name "$INDEX"
+    # The token goes to the one push command as an HTTP header, as
+    # actions/checkout would set it, and is never written to .git/config.
+    - id: push
+      shell: bash
+      env:
+        PUSH_TOKEN: ${{ inputs.push-token }}
+        BRANCH: ${{ inputs.branch }}
+        SERIAL: ${{ steps.sign.outputs.serial }}
+        FILE: ${{ steps.sign.outputs.file }}
+        SIGNATURE: ${{ steps.sign.outputs.signature }}
+        INDEX: ${{ inputs.name }}
+        APP_SLUG: ${{ inputs.app-slug }}
+        COMMITTER_NAME: ${{ inputs.committer-name }}
+        COMMITTER_EMAIL: ${{ inputs.committer-email }}
+      run: |
+        set -euo pipefail
+        if [ -z "$PUSH_TOKEN" ]; then
+          echo "No push-token: the signed index is left in the workspace."
+          echo "pushed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ -n "$APP_SLUG" ]; then
+          # The App's bot user's id is public, read with the App's own token.
+          bot="${APP_SLUG}[bot]"
+          bot_id="$(GH_TOKEN="$PUSH_TOKEN" gh api "/users/${bot}" --jq .id)"
+          case "$bot_id" in
+            ''|*[!0-9]*) echo "::error::no user id for the App's bot user $bot"; exit 1 ;;
+          esac
+          COMMITTER_NAME="$bot"
+          COMMITTER_EMAIL="${bot_id}+${bot}@users.noreply.github.com"
+        fi
+        git config user.name "$COMMITTER_NAME"
+        git config user.email "$COMMITTER_EMAIL"
+        git add -- "$FILE" "$SIGNATURE"
+        git commit -m "Sign the index $INDEX${SERIAL:+, serial $SERIAL}"
+        auth="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
+        echo "::add-mask::$auth"
+        git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:$BRANCH"
+        echo "pushed=true" >> "$GITHUB_OUTPUT"
