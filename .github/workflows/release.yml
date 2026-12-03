@@ -11,10 +11,12 @@
 #
 # Third-party actions are pinned to commits (the version is in the comment).
 #
-# Verlato publishes two packages (rab.yml): the native bundles as assets of a GitHub release
-# (publish-github) and the `verlato` wheels and sdist on PyPI (publish-pypi). The jobs for the
-# registries Verlato does not use (crates.io, npm, the VS Code Marketplace, Homebrew,
-# Chocolatey) were removed from the template; see docs/technical/releasing.md.
+# Verlato publishes three packages (rab.yml): the native bundles as assets of a GitHub release
+# (publish-github), the `verlato-core` wheels and sdist on PyPI (publish-pypi), and the VS Code
+# extension on the Visual Studio Marketplace and Open VSX (publish-vscode, after publish-github).
+# The jobs for the registries Verlato does not use (crates.io, npm, Homebrew, Chocolatey) were
+# removed from rab's template; see docs/technical/releasing.md. The documentation site is not part
+# of a release: the docs workflow deploys it (rab.yml `sites:`).
 name: release
 
 on:

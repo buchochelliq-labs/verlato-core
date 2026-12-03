@@ -1,0 +1,35 @@
+# Written by rab's release.py install. Dependabot keeps this repository's own
+# dependencies current; the installed copy under .github/rab/ (and
+# .github/workflows/rab-build.yml) is excluded: it changes only by reinstalling,
+# and rab's own Dependabot updates its pins.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    exclude-paths:  # rab's installed copy changes only by reinstalling (release.py install)
+      - ".github/rab/**"
+      - ".github/workflows/rab-build.yml"
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    exclude-paths:  # rab's installed copy changes only by reinstalling (release.py install)
+      - ".github/rab/**"
+  # The Rust workspace (the native runtime and the Python bindings). The IntentumDiff engine is a
+  # git dependency pinned to the revision its parser bundle comes from; it moves only by hand
+  # (docs/technical/rust-migration.md), so Dependabot leaves it alone.
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "intentumdiff-rust-core"
+  # The VS Code extension.
+  - package-ecosystem: npm
+    directory: "/vscode-extension"
+    schedule:
+      interval: weekly
+    exclude-paths:  # rab's installed copy (deploy-site's wrangler lockfile) changes only by reinstalling
+      - ".github/rab/**"

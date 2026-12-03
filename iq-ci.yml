@@ -1,0 +1,72 @@
+# iq-ci (buchochelliq-labs/iq-ci): which CI jobs a pull request needs. The ci workflow's `trim`
+# job plans from this file, the jobs below run only when the plan says so, and `ci-ok` checks
+# every job's result against the plan; `ci-ok` is the one required check. Pushes to main, tags,
+# release runs (workflow_call), schedules and manual runs always run everything, and a file this
+# file does not account for runs everything. See docs/technical/testing.md ("CI").
+# Job names are the job ids in .github/workflows/ci.yml.
+version: 1
+
+full-run:
+  # How CI itself is wired, and what changes every build.
+  paths:
+    - .github/workflows/**
+    - iq-ci.yml
+    - .github/iq-ci-rules.toml
+    - rust-toolchain.toml
+  labels: [ci-full]
+
+# Files that need no job by themselves. Soft: a job whose `paths` match one still runs (README.md
+# and docs/technical/architecture.md, for instance, are compiled into the MCP server, see the
+# rules file).
+ignore:
+  - "**/*.md"
+  - docs/**
+  - mkdocs.yml
+  - LICENSE
+  - NOTICE
+  - .gitignore
+  - .github/ISSUE_TEMPLATE/**
+  - .github/dependabot.yml
+  - .vscode/**
+  - .codex/**
+
+providers:
+  cargo:
+    # The verlato crate compiles files from outside itself into the binary (the MCP server's
+    # resources); the rules mark it changed when they change.
+    rules: .github/iq-ci-rules.toml
+
+jobs:
+  # cargo fmt, clippy and the Rust tests: any crate.
+  rust:
+    packages: all
+
+  # The Python package (maturin), ruff, mypy, pytest with the golden parity suite, the CLI
+  # reference check and rab's checks.
+  python:
+    packages: all
+    paths:
+      - pyproject.toml
+      - python/**
+      - tests/**
+      - scripts/**
+      - docs/reference/cli.md
+      - rab.yml
+      - .github/rab/**
+      - .github/workflows/rab-build.yml
+      - verlato.sample.json
+
+  # The wheel built the way the release builds it, installed and used on Linux, macOS and Windows.
+  wheel:
+    packages: all
+    paths:
+      - pyproject.toml
+      - python/**
+      - scripts/fetch_intentumdiff_parsers.sh
+      - scripts/test_wheel.sh
+      - scripts/find_python.sh
+
+  # The VS Code extension's tests.
+  extension:
+    paths:
+      - vscode-extension/**

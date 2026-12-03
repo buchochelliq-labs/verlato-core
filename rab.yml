@@ -2,7 +2,7 @@
 # `python3 .github/rab/scripts/release.py check` validates this file against the manifests;
 # `python3 .github/rab/scripts/release.py tag` (on main) starts a release. See docs/technical/releasing.md.
 #
-# Both packages take their version from Cargo.toml's [workspace.package] version (the Python
+# Every package takes its version from Cargo.toml's [workspace.package] version (the Python
 # package's pyproject.toml has `dynamic = ["version"]` with [tool.maturin] manifest-path).
 # Every artifact ships the IntentumDiff parser bundle, provisioned and checksum-verified at
 # build time by scripts/fetch_intentumdiff_parsers.sh (the bundle's single pinned source).
@@ -87,3 +87,14 @@ packages:
       - kind: command
         run: scripts/package_extension.sh "$VERSION" "$OUT"
         outputs: "dist/verlato-vscode-*.vsix"
+
+# The documentation site (mkdocs.yml, docs/), built with Zensical and deployed to GitHub Pages
+# by the docs workflow with the kit's deploy-site action, which then fetches the `verify` files
+# back and checks that Pages serves what was built. Sites are not part of a release run.
+sites:
+  - name: docs
+    root: site
+    build: zensical build --strict
+    verify: [index.html, guide/index.html, reference/cli/index.html]
+    targets:
+      - kind: github-pages
