@@ -1,4 +1,26 @@
-## Unreleased
+## 0.2.0-beta.2 (2026-12-03)
+
+The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.2`, and the VS Code extension 0.2.1 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.2 runtime).
+
+### Changed
+- IntentumDiff 0.0.3b2 (core `97bb60cf`, parser bundle from `intentumdiff-python` 0.0.3b2). Swapped
+  references and retitled sections are reported as changes, not renames (core #316, #166); repeated
+  Terraform blocks pair in order, so editing one of two `provider` blocks no longer reports changes in
+  the other; CMake, JSON and LaTeX parser fixes.
+- A file the parser could not read (usually incomplete or invalid syntax, such as a half-typed YAML
+  list) is recorded as unreviewed with the kind `parse_error` and the parser's message, instead of
+  `no_parser` (core #314).
+- A title that starts with a work-in-progress marker (`wip settings`, `WIP: settings`, `[wip] …`,
+  `tmp …`) is treated as vague: the release note describes the semantic facts or the changed files.
+- Without a model, release notes now read as release notes. Each item's summary is a sentence
+  written from its title and its semantic evidence ("Updated app helpers. Removed `gone` (possible
+  breaking change); added optional parameters to `greet`; added `fresh`.") instead of the
+  diagnostic evidence summary, and each rendered entry is that sentence followed by its PR. The
+  evidence summary stays in the item's evidence (`evidence_summary`). The new `summary_style`
+  setting (`VERLATO_SUMMARY_STYLE`) selects `prose` (the default) or `evidence`, the previous
+  behaviour.
 
 ### Added
 - Configurable changelog sections (`changelog.sections` in `verlato.json`): titles, order, and
@@ -23,30 +45,6 @@
 ### Fixed
 - Inserting a new entry into an existing changelog no longer drops the file's final newline: the
   rest of the file is kept byte for byte.
-
-## 0.2.0-beta.2 (2026-11-29)
-
-The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases
-`v0.2.0-beta.2`, and the VS Code extension 0.2.1 as a Pre-Release on the Visual Studio Marketplace and Open
-VSX (it downloads the 0.2.0-beta.2 runtime).
-
-### Changed
-- IntentumDiff 0.0.3b2 (core `97bb60cf`, parser bundle from `intentumdiff-python` 0.0.3b2). Swapped
-  references and retitled sections are reported as changes, not renames (core #316, #166); repeated
-  Terraform blocks pair in order, so editing one of two `provider` blocks no longer reports changes in
-  the other; CMake, JSON and LaTeX parser fixes.
-- A file the parser could not read (usually incomplete or invalid syntax, such as a half-typed YAML
-  list) is recorded as unreviewed with the kind `parse_error` and the parser's message, instead of
-  `no_parser` (core #314).
-- A title that starts with a work-in-progress marker (`wip settings`, `WIP: settings`, `[wip] …`,
-  `tmp …`) is treated as vague: the release note describes the semantic facts or the changed files.
-- Without a model, release notes now read as release notes. Each item's summary is a sentence
-  written from its title and its semantic evidence ("Updated app helpers. Removed `gone` (possible
-  breaking change); added optional parameters to `greet`; added `fresh`.") instead of the
-  diagnostic evidence summary, and each rendered entry is that sentence followed by its PR. The
-  evidence summary stays in the item's evidence (`evidence_summary`). The new `summary_style`
-  setting (`VERLATO_SUMMARY_STYLE`) selects `prose` (the default) or `evidence`, the previous
-  behaviour.
 
 ## 0.2.0-beta.1 (2026-11-19)
 
