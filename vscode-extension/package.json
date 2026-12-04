@@ -557,7 +557,7 @@
     "@types/node": "^20.16.0",
     "@types/vscode": "^1.90.0",
     "@vscode-elements/elements": "^2.5.1",
-    "typescript": "^5.6.0"
+    "typescript": "^7.0.2"
   },
   "homepage": "https://buchochelliq-labs.github.io/verlato-core/",
   "bugs": {
