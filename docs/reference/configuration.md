@@ -30,9 +30,38 @@ both. A complete example is [`verlato.sample.json`](https://github.com/buchochel
 | `semantic_parallelism` | up to 4 | threads for reviewing uncached commits |
 | `semantic_cross_file` | `false` | detect symbols moved or renamed between files (commit-wide; roughly doubles review time) |
 | `semantic_max_nodes` | engine default (100,000) | raise the engine's size limit, in tree nodes, so very large files (over about 10,000 lines) are reviewed instead of reported as `too_large` |
+| `semver_rules` | `declarative` for `hcl`, `proto`, `graphql` | per-language rulesets that give declarative changes (renamed resources, columns, fields) a release level ([details](#semver-rules)) |
 | `commit_intent_inference` | `off` | `low-signal` infers Conventional Commit intent for vague commits ([details](../guide/models.md#commit-intent-inference)) |
 | `feedback_include_text` | `false` | keep accepted and edited summary text in feedback events |
 | `summary_style` | `prose` | how a summary is written without a model: `prose`, a release-note sentence ("Renamed `open_tasks` to `pending` (possible breaking change)."), or `evidence`, the diagnostic evidence summary Verlato 0.1 used ([details](../guide/concepts.md#summaries)) |
+
+### Semver rules
+
+In a declarative language (Terraform, protobuf, GraphQL, a data-model language) some changes
+break every consumer: Terraform destroys and recreates a renamed resource, a renamed column
+breaks every query that reads it. A **ruleset** gives those changes a release level that no
+commit message, label or model can lower. Rulesets are keyed by the language id IntentumDiff
+reports for a file, which for a third-party parser is its plugin id:
+
+```json
+{
+  "semver_rules": {
+    "mfl": "declarative",
+    "hcl": { "extends": "declarative", "bumps": { "renamed": "minor" } },
+    "proto": "off"
+  }
+}
+```
+
+A value is `"declarative"` (the preset), `"off"`, or an object with `extends` (`"declarative"`,
+the default, or `"none"`) and `bumps` (rule → `major`, `minor`, `patch` or `none`). The
+`declarative` preset applies to `hcl`, `proto` and `graphql` without configuration.
+
+| Rule | Preset level | Fires when |
+|---|---|---|
+| `renamed` | `major` | a definition was renamed: the engine's `RENAME`, a modification whose definition name changed, or the only deletion and addition of the same kind in the same scope |
+
+Rulesets are part of the semantic cache key, so editing them re-reviews.
 
 ## Models
 

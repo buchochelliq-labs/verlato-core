@@ -57,6 +57,10 @@ def _repo(tmp_path: Path, before: dict[str, str], after: dict[str, str | None]) 
 
 
 def _semantic(repo: Path, **env: str) -> dict:
+    return _item(repo, **env)["evidence"]["diff_summary"]["semantic"]
+
+
+def _item(repo: Path, **env: str) -> dict:
     run_env = {key: value for key, value in os.environ.items() if not key.startswith("VERLATO_")}
     run_env.update({
         "VERLATO_DIFF_ENGINE": "intentumdiff",
@@ -71,7 +75,7 @@ def _semantic(repo: Path, **env: str) -> dict:
     assert result.returncode == 0, result.stderr[-2000:]
     items = json.loads(result.stdout)
     assert len(items) == 1, items
-    return items[0]["evidence"]["diff_summary"]["semantic"]
+    return items[0]
 
 
 _FETCH = "def fetch(limit, page=1):\n    return [limit, page]\n"
@@ -151,3 +155,38 @@ def test_files_the_parser_cannot_read_are_parse_errors(tmp_path: Path, path: str
     assert unreviewed["path"] == path
     assert unreviewed["kind"] == "parse_error", unreviewed
     assert "plugin returned error (new)" in unreviewed["reason"]
+
+
+_TF = 'resource "aws_instance" "web" {\n  ami           = "ami-1"\n  instance_type = "t3.micro"\n}\n'
+
+
+def test_a_renamed_terraform_resource_is_a_breaking_change(tmp_path: Path):
+    """#23: Terraform destroys and recreates a renamed resource. The engine reports a deletion
+    and an addition of `resource aws_instance web`/`app`; the declarative ruleset (built in for
+    `hcl`) pairs them into a rename and makes the release major."""
+    repo = _repo(tmp_path, {"main.tf": _TF}, {"main.tf": _TF.replace('"web"', '"app"')})
+    item = _item(repo)
+    semantic = item["evidence"]["diff_summary"]["semantic"]
+    assert semantic["renamed_symbols"] == ["aws_instance.web -> aws_instance.app in main.tf"]
+    assert semantic["removed_symbols"] == [] and semantic["added_symbols"] == []
+    assert semantic["rule_bump"] == "major"
+    assert [(c["rule"], c["old_symbol"], c["symbol"]) for c in semantic["model_changes"]] == [
+        ("renamed", "aws_instance.web", "aws_instance.app")
+    ]
+    assert item["classification"]["semver"] == "major"
+    assert item["classification"]["kind"] == "breaking"
+    assert "semantic:rule:renamed" in item["evidence"]["commit_signals"]
+
+
+def test_semver_rules_can_be_turned_off(tmp_path: Path):
+    repo = _repo(tmp_path, {"main.tf": _TF}, {"main.tf": _TF.replace('"web"', '"app"')})
+    (repo / "verlato.json").write_text(json.dumps({"semver_rules": {"hcl": "off"}}))
+    item = _item(repo)
+    semantic = item["evidence"]["diff_summary"]["semantic"]
+    # Still visible as symbols and a possible API break, but no release level from the rules.
+    assert "rule_bump" not in semantic
+    assert sorted(semantic["removed_symbols"] + semantic["added_symbols"]) == [
+        "aws_instance.app in main.tf",
+        "aws_instance.web in main.tf",
+    ]
+    assert item["classification"]["semver"] != "major"

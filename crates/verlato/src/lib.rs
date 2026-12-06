@@ -34,6 +34,7 @@ pub mod pipeline;
 pub mod prose;
 pub mod providers;
 pub mod pyjson;
+pub mod rules;
 pub mod semantic;
 pub mod service;
 pub mod store;

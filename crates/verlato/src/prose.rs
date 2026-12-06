@@ -569,6 +569,8 @@ mod tests {
             notes: Vec::new(),
             summary: String::new(),
             extended_signatures: Vec::new(),
+            model_changes: Vec::new(),
+            rule_bump: None,
         }
     }
 

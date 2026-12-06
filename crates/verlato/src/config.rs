@@ -35,6 +35,8 @@ pub struct Config {
     pub changelog: crate::changelog::ChangelogConfig,
     /// How changes without a Conventional Commit are treated (`conventional_commits`).
     pub conventional_commits: crate::changelog::ConventionalMode,
+    /// Per-language semver rulesets for declarative sources (`semver_rules`).
+    pub semver_rules: crate::rules::SemverRules,
     pub targets: IndexMap<String, OutputTarget>,
     pub raw: Value,
 }
@@ -70,6 +72,7 @@ impl Default for Config {
             summary_style: crate::prose::SummaryStyle::Prose,
             changelog: crate::changelog::ChangelogConfig::default(),
             conventional_commits: crate::changelog::ConventionalMode::Infer,
+            semver_rules: crate::rules::SemverRules::default(),
             targets,
             raw: Value::Null,
         }
@@ -139,6 +142,8 @@ pub fn load(cwd: &Path) -> Result<Config> {
                 )
             })?;
     }
+    config.semver_rules = crate::rules::SemverRules::from_raw(raw.get("semver_rules"))
+        .with_context(|| format!("Invalid config in {}", path.display()))?;
     if let Some(v) = raw.get("feedback_include_text").and_then(Value::as_bool) {
         config.feedback_include_text = v;
     }

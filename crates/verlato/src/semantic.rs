@@ -18,7 +18,7 @@ use crate::vocab::is_test_path;
 
 pub const DIFF_ENGINE_CHOICES: &[&str] = &["intentumdiff", "git"];
 pub const DEFAULT_DIFF_ENGINE: &str = "intentumdiff";
-pub const SEMANTIC_DIGEST_VERSION: &str = "v4";
+pub const SEMANTIC_DIGEST_VERSION: &str = "v5";
 pub const DEFAULT_SEMANTIC_CACHE_PATH: &str = ".verlato_semantic_cache.json";
 pub const GROUP_KINDS: &[&str] = &[
     "MEANINGFUL_CHANGE",
@@ -30,6 +30,7 @@ pub const GROUP_KINDS: &[&str] = &[
 const MAX_SYMBOLS_PER_FILE: usize = 24;
 const MAX_EVIDENCE_SYMBOLS: usize = 12;
 pub const MAX_CROSS_FILE: usize = 12;
+const MAX_MODEL_CHANGES: usize = 24;
 pub const MAX_REASON_CHARS: usize = 240;
 
 pub fn normalize_diff_engine(value: &str) -> &'static str {
@@ -105,6 +106,31 @@ pub struct FileSemantics {
     /// patches); same shape as the Python `semantic_diff_entries`.
     #[serde(default)]
     pub changes: Vec<Value>,
+    /// Findings of the file language's semver ruleset; empty without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_changes: Vec<ModelChange>,
+}
+
+/// A declarative-model change found by a language's semver ruleset (`crate::rules`): what
+/// changed about which definition, and the release level the ruleset gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelChange {
+    /// Qualified name of the definition (`users.email`, `aws_instance.web`).
+    pub symbol: String,
+    /// `added`, `removed`, `renamed`, `type_changed` or `made_required`.
+    pub change: String,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_symbol: Option<String>,
+    /// The type before and after a `type_changed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// The ruleset rule that matched (`type_narrowed`, `added_optional`, …).
+    pub rule: String,
+    /// `major`, `minor`, `patch` or `none`.
+    pub bump: String,
 }
 
 fn modified() -> String {
@@ -183,7 +209,36 @@ fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 fn node_name(node: &Value) -> String {
-    str_field(node, "label").trim().to_owned()
+    let label = str_field(node, "label").trim();
+    if node.get("facts").is_some_and(Value::is_object) {
+        definition_label(label)
+    } else {
+        label.to_owned()
+    }
+}
+
+/// A definition label as a qualified symbol name. Identifier-shaped labels are kept; declarative
+/// parsers label blocks by their keyword and names (HCL `resource aws_instance web`), which
+/// become the address the language uses for them: `aws_instance.web`, `data.aws_ami.ubuntu`,
+/// `module.vpc`, `variable.region` (#23).
+pub fn definition_label(label: &str) -> String {
+    let label = label.trim();
+    if identifier().is_match(label) {
+        return label.to_owned();
+    }
+    let words: Vec<&str> = label
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+        .collect();
+    if !(2..=3).contains(&words.len()) || !words.iter().all(|w| identifier().is_match(w)) {
+        return label.to_owned();
+    }
+    let words = if words[0] == "resource" && words.len() == 3 {
+        &words[1..]
+    } else {
+        &words[..]
+    };
+    words.join(".")
 }
 
 /// IntentumDiff attaches privacy-safe NodeFacts only to definition nodes; data-format nodes
@@ -339,6 +394,25 @@ pub fn digest_file_diff(
                     &mut symbols,
                 );
             }
+        } else if let (true, Some(old), Some(new)) = (
+            change_type == "MODIFICATION" && is_definition(old_node) && is_definition(new_node),
+            old_node,
+            new_node,
+        ) {
+            // A definition whose own name changed: IntentumDiff does not classify declarative
+            // renames as RENAME yet (intentumdiff-core#339), but the change carries both names.
+            if node_name(old) != node_name(new) {
+                add_symbol(
+                    symbol(
+                        node_name(new),
+                        "renamed",
+                        new,
+                        Some(node_name(old)),
+                        Some("MODIFICATION".into()),
+                    ),
+                    &mut symbols,
+                );
+            }
         } else if refactoring_kind == "CHANGE_SIGNATURE" && is_definition(new_node) {
             let node = new_node.unwrap();
             add_symbol(
@@ -428,6 +502,7 @@ pub fn digest_file_diff(
             .map(|e| truncate_chars(e.as_str().unwrap_or(&e.to_string()), MAX_REASON_CHARS))
             .collect(),
         changes: semantic_changes,
+        model_changes: Vec::new(),
     }
 }
 
@@ -868,6 +943,12 @@ pub struct SemanticEvidence {
     /// Definitions whose only signature change is added optional (defaulted) parameters.
     #[serde(default)]
     pub extended_signatures: Vec<String>,
+    /// Findings of the languages' semver rulesets (`semver_rules`, #24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_changes: Vec<ModelChange>,
+    /// The highest release level a ruleset finding implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_bump: Option<String>,
 }
 
 impl SemanticEvidence {
@@ -928,6 +1009,7 @@ pub fn build_semantic_evidence<'a>(
     let mut refactorings: Vec<String> = Vec::new();
     let mut cross_file: Vec<Value> = Vec::new();
     let mut guardrails: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut model_changes: Vec<ModelChange> = Vec::new();
     let (mut errors, mut notes) = (Vec::new(), Vec::new());
     let mut file_meaningful: HashMap<String, u64> = HashMap::new();
     let mut file_structural: HashMap<String, u64> = HashMap::new();
@@ -986,6 +1068,11 @@ pub fn build_semantic_evidence<'a>(
             }
             for kind in &file.refactorings {
                 push_unique(&mut refactorings, kind);
+            }
+            for change in &file.model_changes {
+                if !model_changes.contains(change) {
+                    model_changes.push(change.clone());
+                }
             }
             for violation in &file.guardrails {
                 let mut violation = violation.clone();
@@ -1064,6 +1151,15 @@ pub fn build_semantic_evidence<'a>(
         .collect();
     languages.sort();
     languages.dedup();
+    // Highest level first (stable), so the bound keeps the findings that decide the release.
+    model_changes.sort_by_key(|c| std::cmp::Reverse(crate::rules::level_rank(&c.bump)));
+    model_changes.truncate(MAX_MODEL_CHANGES);
+    let rule_bump = model_changes
+        .iter()
+        .map(|c| c.bump.as_str())
+        .filter(|b| crate::rules::level_rank(b) > 0)
+        .max_by_key(|b| crate::rules::level_rank(b))
+        .map(str::to_owned);
     let truncate = |mut v: Vec<String>| {
         v.truncate(MAX_EVIDENCE_SYMBOLS);
         v
@@ -1110,6 +1206,8 @@ pub fn build_semantic_evidence<'a>(
         errors,
         notes,
         summary: String::new(),
+        model_changes,
+        rule_bump,
     };
     evidence.summary = render_semantic_summary(&evidence);
     Some(evidence)
@@ -1693,6 +1791,102 @@ mod tests {
             Value::Null
         };
         json!({"label": label, "node_type": node_type, "facts": facts})
+    }
+
+    #[test]
+    fn declarative_labels_become_addresses() {
+        assert_eq!(definition_label("users.email"), "users.email");
+        assert_eq!(
+            definition_label("resource aws_instance web"),
+            "aws_instance.web"
+        );
+        assert_eq!(
+            definition_label("data \"aws_ami\" \"ubuntu\""),
+            "data.aws_ami.ubuntu"
+        );
+        assert_eq!(definition_label("module vpc"), "module.vpc");
+        assert_eq!(definition_label("variable region"), "variable.region");
+        // Not a declarative label: kept as is, and so not a symbol.
+        assert_eq!(
+            definition_label("metatype plugin extends entity"),
+            "metatype plugin extends entity"
+        );
+        assert_eq!(definition_label("a + b"), "a + b");
+    }
+
+    /// A renamed Terraform resource arrives as a deletion and an addition of blocks labelled
+    /// `resource aws_instance web` / `… app` (#23): both are symbols now.
+    #[test]
+    fn hcl_blocks_are_symbols() {
+        let block = |label: &str| json!({"label": label, "node_type": "block", "facts": {"attribute_count": 0, "nested_block_count": 1}});
+        let review = json!({
+            "language": "hcl",
+            "changes": [
+                {"change_type": "DELETION", "old_node": block("resource aws_instance web")},
+                {"change_type": "ADDITION", "new_node": block("resource aws_instance app")},
+            ],
+            "change_groups": [{"kind": "MEANINGFUL_CHANGE", "raw_change_indices": [0, 1]}],
+        });
+        let digest = digest_file_diff(&review, "main.tf", "main.tf", None, None);
+        let symbols: Vec<(&str, &str)> = digest
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.change.as_str()))
+            .collect();
+        assert_eq!(
+            symbols,
+            vec![
+                ("aws_instance.web", "removed"),
+                ("aws_instance.app", "added")
+            ]
+        );
+        // The declarative ruleset pairs them into one rename.
+        let mut digest = digest;
+        crate::rules::apply(&crate::rules::Ruleset::declarative(), &mut digest);
+        assert_eq!(digest.symbols.len(), 1);
+        assert_eq!(
+            digest.symbols[0].old_name.as_deref(),
+            Some("aws_instance.web")
+        );
+        assert_eq!(digest.model_changes[0].bump, "major");
+    }
+
+    /// The MFL plugin's column rename: one MODIFICATION of the definition whose label changed
+    /// (until intentumdiff-core#339 classifies it as RENAME).
+    #[test]
+    fn a_modified_definition_with_a_new_name_is_renamed() {
+        let column = |label: &str| json!({"label": label, "node_type": "block", "parent_type": "users", "facts": {}});
+        let review = json!({
+            "language": "mfl",
+            "changes": [
+                {"change_type": "MODIFICATION", "old_node": column("users.display_name"), "new_node": column("users.full_name")},
+                // An edit inside a definition that keeps its name is not a rename.
+                {"change_type": "MODIFICATION", "old_node": column("users.email"), "new_node": column("users.email")},
+                // Nor is a label change of a node that is not a definition.
+                {"change_type": "MODIFICATION", "old_node": {"label": "512", "node_type": "number"}, "new_node": {"label": "255", "node_type": "number"}},
+            ],
+            "change_groups": [{"kind": "MEANINGFUL_CHANGE", "raw_change_indices": [0, 1, 2]}],
+        });
+        let digest = digest_file_diff(&review, "model/app.mfl", "model/app.mfl", None, None);
+        assert_eq!(digest.symbols.len(), 1, "{:?}", digest.symbols);
+        let symbol = &digest.symbols[0];
+        assert_eq!(symbol.change, "renamed");
+        assert_eq!(symbol.name, "users.full_name");
+        assert_eq!(symbol.old_name.as_deref(), Some("users.display_name"));
+
+        // In the evidence it is a rename and a possible API break, for any language.
+        let mut commit = CommitSemantics::new("abc", Some("p"), "x");
+        commit.files.push(digest);
+        let evidence = build_semantic_evidence([&commit], None).unwrap();
+        assert_eq!(
+            evidence.renamed_symbols,
+            vec!["users.display_name -> users.full_name in model/app.mfl".to_owned()]
+        );
+        assert_eq!(evidence.api_break_candidates().len(), 1);
+        assert!(
+            evidence.rule_bump.is_none(),
+            "mfl has no ruleset by default"
+        );
     }
 
     #[test]

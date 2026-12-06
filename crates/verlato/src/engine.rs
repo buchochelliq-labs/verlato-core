@@ -116,10 +116,17 @@ pub fn bundle_fingerprint(dir: &Path) -> String {
 }
 
 /// The semantic cache key of one commit review:
-/// `parent..sha@engine_version+p<bundle>{+xf}{+nN}`. Digests depend on the engine, the parser
-/// bundle and the options that change what is reviewed, so all of them are in the key.
-pub fn cache_key(parent: Option<&str>, sha: &str, bundle: &str, options: &EngineOptions) -> String {
-    let mut scope = format!("+p{bundle}");
+/// `parent..sha@engine_version+p<bundle>+r<rules>{+xf}{+nN}`. Digests depend on the engine, the
+/// parser bundle, the semver rulesets (their findings are stored in the digest) and the options
+/// that change what is reviewed, so all of them are in the key.
+pub fn cache_key(
+    parent: Option<&str>,
+    sha: &str,
+    bundle: &str,
+    rules: &str,
+    options: &EngineOptions,
+) -> String {
+    let mut scope = format!("+p{bundle}+r{rules}");
     if options.cross_file {
         scope.push_str("+xf");
     }
@@ -144,6 +151,8 @@ pub struct Engine {
     wasm_dir: PathBuf,
     /// `bundle_fingerprint(wasm_dir)`, part of every cache key.
     bundle: String,
+    /// Per-language semver rulesets applied to each reviewed file.
+    rules: crate::rules::SemverRules,
     cache: Option<SemanticCache>,
     parallelism: usize,
     options: EngineOptions,
@@ -252,14 +261,27 @@ impl Engine {
             repo_root,
             wasm_dir,
             bundle,
+            rules: crate::rules::SemverRules::default(),
             cache: cache_from_env(cache_path),
             parallelism: resolve_parallelism(parallelism),
             options,
         })
     }
 
+    /// Use `rules` (from `semver_rules`) instead of the built-in rulesets.
+    pub fn with_rules(mut self, rules: crate::rules::SemverRules) -> Self {
+        self.rules = rules;
+        self
+    }
+
     fn cache_key(&self, parent: Option<&str>, sha: &str) -> String {
-        cache_key(parent, sha, &self.bundle, &self.options)
+        cache_key(
+            parent,
+            sha,
+            &self.bundle,
+            &self.rules.fingerprint(),
+            &self.options,
+        )
     }
 
     /// Attach a digest to every commit (cached commits are not re-reviewed).
@@ -345,7 +367,7 @@ impl Engine {
         let options = self.review_options();
 
         enum Outcome {
-            Reviewed(crate::semantic::FileSemantics),
+            Reviewed(Box<crate::semantic::FileSemantics>),
             Unreviewed(UnreviewedFile),
             Skipped,
         }
@@ -418,13 +440,19 @@ impl Engine {
                         })
                     }
                     Ok(Ok(review)) => match serde_json::to_value(&review) {
-                        Ok(value) => Outcome::Reviewed(digest_file_diff(
-                            &value,
-                            filename,
-                            &change.old_path,
-                            Some(lifecycle),
-                            Some((old, new)),
-                        )),
+                        Ok(value) => {
+                            let mut file = digest_file_diff(
+                                &value,
+                                filename,
+                                &change.old_path,
+                                Some(lifecycle),
+                                Some((old, new)),
+                            );
+                            if let Some(ruleset) = self.rules.for_language(&file.language) {
+                                crate::rules::apply(ruleset, &mut file);
+                            }
+                            Outcome::Reviewed(Box::new(file))
+                        }
                         Err(error) => Outcome::Unreviewed(UnreviewedFile {
                             path: filename.clone(),
                             kind: "pipeline_error".into(),
@@ -448,7 +476,7 @@ impl Engine {
         let mut unreviewed = Vec::new();
         for outcome in outcomes {
             match outcome {
-                Outcome::Reviewed(file) => files.push(file),
+                Outcome::Reviewed(file) => files.push(*file),
                 Outcome::Unreviewed(file) => unreviewed.push(file),
                 Outcome::Skipped => {}
             }
@@ -728,14 +756,14 @@ mod cache_key_tests {
         assert_eq!(first.len(), 12);
         // Stable for an unchanged bundle: cached commits are not re-reviewed.
         assert_eq!(bundle_fingerprint(&root), first);
-        let key = cache_key(Some("aaa"), "bbb", &first, &options);
-        assert_eq!(key, format!("aaa..bbb@{}+p{first}", engine_version()));
+        let key = cache_key(Some("aaa"), "bbb", &first, "r1", &options);
+        assert_eq!(key, format!("aaa..bbb@{}+p{first}+rr1", engine_version()));
 
         // A rebuilt or swapped component.
         std::fs::write(root.join("mfl_parser.wasm"), b"parser v2").unwrap();
         let rebuilt = bundle_fingerprint(&root);
         assert_ne!(rebuilt, first);
-        assert_ne!(cache_key(Some("aaa"), "bbb", &rebuilt, &options), key);
+        assert_ne!(cache_key(Some("aaa"), "bbb", &rebuilt, "r1", &options), key);
 
         // An added parser.
         std::fs::write(root.join("hcl_parser.wasm"), b"hcl").unwrap();
@@ -760,8 +788,11 @@ mod cache_key_tests {
             max_nodes: Some(500_000),
         };
         assert_eq!(
-            cache_key(None, "bbb", "0123456789ab", &options),
-            format!("root..bbb@{}+p0123456789ab+xf+n500000", engine_version())
+            cache_key(None, "bbb", "0123456789ab", "cafe0123", &options),
+            format!(
+                "root..bbb@{}+p0123456789ab+rcafe0123+xf+n500000",
+                engine_version()
+            )
         );
     }
 }

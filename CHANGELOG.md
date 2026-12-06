@@ -1,6 +1,18 @@
 ## Unreleased
 
+### Added
+- Semver rulesets for declarative sources (`semver_rules` in `verlato.json`), keyed by the
+  language id IntentumDiff reports (a third-party parser's plugin id, such as `mfl`). The
+  built-in `declarative` preset applies to `hcl`, `proto` and `graphql`: a renamed definition
+  (a Terraform resource, a protobuf message, a model column) makes the release `major` and the
+  item `breaking`, whatever the commit message says (#23).
+
 ### Fixed
+- A definition the engine reports as modified with a new name (intentumdiff-core#339) is a
+  rename (`old -> new`), not dropped, so it feeds the possible-API-break signal (#23).
+- Declarative block labels such as HCL's `resource aws_instance web` become symbols under the
+  language's own address (`aws_instance.web`, `data.aws_ami.ubuntu`, `module.vpc`) instead of
+  being ignored as not identifier-shaped (#23).
 - The semantic cache key includes a fingerprint of the parser bundle (`parser_manifest.json` and
   every `.wasm` component). Adding, rebuilding or swapping a parser re-reviews the commits instead
   of serving digests made with the previous parsers (#22).

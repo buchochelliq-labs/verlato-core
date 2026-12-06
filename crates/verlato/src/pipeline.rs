@@ -84,7 +84,7 @@ impl Context {
             self.config.semantic_parallelism,
             self.engine_options(),
         )
-        .map(Some)
+        .map(|engine| Some(engine.with_rules(self.config.semver_rules.clone())))
     }
 
     pub fn engine_options(&self) -> crate::engine::EngineOptions {

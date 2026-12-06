@@ -164,6 +164,7 @@ pub fn classify(
             parsed.first().map(|p| p.kind.as_str()),
             label_kind.as_deref(),
         );
+        semantic_decided |= apply_semver_rules(semantic, &mut d, &mut commit_signals);
     }
 
     let general_files = diff
@@ -252,6 +253,12 @@ pub fn classify(
         summary = decision.summary;
         // A confident model summary or classification must not lift the review cap.
         d.confidence = cap_for_semantic_review(semantic, &d.kind, decision.confidence);
+    }
+    // Ruleset levels are a floor whatever a commit message, label or model said; this also
+    // undoes the `security` and docs/tests downgrades above for model files.
+    if let Some(semantic) = semantic {
+        let mut signals = Vec::new();
+        apply_semver_rules(semantic, &mut d, &mut signals);
     }
     if style == crate::prose::SummaryStyle::Prose && summary == diff.summary {
         // No model summary was accepted: write the release-note sentence.
@@ -399,6 +406,45 @@ fn apply_semantic_evidence(
     decided
 }
 
+/// Raise the classification to the release level the languages' semver rulesets give the
+/// changeset's declarative changes (`semver_rules`, #23, #24): `major` makes the item
+/// `breaking`; a `minor` made only of additions makes a diff-fallback item `added`. Returns
+/// whether a rule decided the level.
+fn apply_semver_rules(
+    semantic: &SemanticEvidence,
+    d: &mut Decision,
+    signals: &mut Vec<String>,
+) -> bool {
+    let Some(bump) = semantic.rule_bump.as_deref() else {
+        return false;
+    };
+    for change in &semantic.model_changes {
+        if crate::rules::level_rank(&change.bump) > 0 {
+            let signal = format!("semantic:rule:{}", change.rule);
+            if !signals.contains(&signal) {
+                signals.push(signal);
+            }
+        }
+    }
+    let raised = crate::rules::max_level(&d.semver, bump).to_owned();
+    if raised == "major" {
+        d.kind = "breaking".into();
+        d.audience = "external".into();
+        d.confidence = d.confidence.max(0.86);
+    } else if raised == "minor"
+        && d.kind == "changed"
+        && semantic
+            .model_changes
+            .iter()
+            .filter(|c| c.bump == "minor")
+            .all(|c| c.change == "added")
+    {
+        d.kind = "added".into();
+    }
+    d.semver = raised;
+    true
+}
+
 fn classify_area(labels: &[String], diff: &DiffEvidence) -> String {
     if let Some(area) = labels.iter().find_map(|l| label_area(l.trim())) {
         return area.into();
@@ -522,4 +568,87 @@ fn diff_summary(diff: &DiffEvidence, group: &ChangeGroup) -> Map<String, Value> 
             .unwrap_or(Value::Null),
     );
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::{build_semantic_evidence, CommitSemantics, FileSemantics, ModelChange};
+
+    fn evidence(changes: &[(&str, &str, &str)]) -> SemanticEvidence {
+        let mut commit = CommitSemantics::new("abc", Some("p"), "x");
+        commit.files.push(FileSemantics {
+            path: "model/app.mfl".into(),
+            old_path: "model/app.mfl".into(),
+            language: "mfl".into(),
+            has_semantic_changes: true,
+            model_changes: changes
+                .iter()
+                .map(|(change, rule, bump)| ModelChange {
+                    symbol: "users.email".into(),
+                    change: (*change).into(),
+                    file: "model/app.mfl".into(),
+                    old_symbol: None,
+                    before: None,
+                    after: None,
+                    rule: (*rule).into(),
+                    bump: (*bump).into(),
+                })
+                .collect(),
+            ..FileSemantics::default()
+        });
+        build_semantic_evidence([&commit], None).unwrap()
+    }
+
+    fn decision(kind: &str, semver: &str) -> Decision {
+        Decision {
+            kind: kind.into(),
+            audience: "external".into(),
+            semver: semver.into(),
+            confidence: 0.85,
+        }
+    }
+
+    #[test]
+    fn a_major_rule_makes_the_item_breaking_whatever_the_commit_said() {
+        let semantic = evidence(&[
+            ("renamed", "renamed", "major"),
+            ("added", "added_optional", "minor"),
+        ]);
+        assert_eq!(semantic.rule_bump.as_deref(), Some("major"));
+        // `fix:` gave `fixed`/`patch`.
+        let mut d = decision("fixed", "patch");
+        let mut signals = Vec::new();
+        assert!(apply_semver_rules(&semantic, &mut d, &mut signals));
+        assert_eq!((d.kind.as_str(), d.semver.as_str()), ("breaking", "major"));
+        assert_eq!(
+            signals,
+            vec!["semantic:rule:renamed", "semantic:rule:added_optional"]
+        );
+    }
+
+    #[test]
+    fn rules_only_raise_the_level() {
+        let semantic = evidence(&[("added", "added_optional", "minor")]);
+        let mut d = decision("breaking", "major");
+        apply_semver_rules(&semantic, &mut d, &mut Vec::new());
+        assert_eq!((d.kind.as_str(), d.semver.as_str()), ("breaking", "major"));
+        // A diff-fallback item made only of additions is `added`.
+        let mut d = decision("changed", "patch");
+        apply_semver_rules(&semantic, &mut d, &mut Vec::new());
+        assert_eq!((d.kind.as_str(), d.semver.as_str()), ("added", "minor"));
+        // A `fix:` keeps its kind.
+        let mut d = decision("fixed", "patch");
+        apply_semver_rules(&semantic, &mut d, &mut Vec::new());
+        assert_eq!((d.kind.as_str(), d.semver.as_str()), ("fixed", "minor"));
+    }
+
+    #[test]
+    fn findings_without_a_level_decide_nothing() {
+        let semantic = evidence(&[("renamed", "renamed", "none")]);
+        assert!(semantic.rule_bump.is_none());
+        let mut d = decision("changed", "patch");
+        assert!(!apply_semver_rules(&semantic, &mut d, &mut Vec::new()));
+        assert_eq!(d.semver, "patch");
+    }
 }
