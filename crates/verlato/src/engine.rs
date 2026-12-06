@@ -67,6 +67,72 @@ pub fn resolve_wasm_dir() -> Result<PathBuf> {
     )
 }
 
+/// A fingerprint of the parser bundle: SHA-256 over `parser_manifest.json` and every `.wasm`
+/// component in the directory (name and content, in name order), as 12 hex digits. The parsers
+/// decide which files are reviewable, the node labels and which nodes are definitions, so a
+/// digest is only valid for the bundle that produced it (#22). The manifest records no
+/// component checksums, so the components themselves are hashed.
+pub fn bundle_fingerprint(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && (p.extension().is_some_and(|e| e == "wasm")
+                            || p.file_name().is_some_and(|n| n == "parser_manifest.json"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let digests: Vec<(String, Vec<u8>)> = {
+        use rayon::prelude::*;
+        files
+            .par_iter()
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let digest = match std::fs::read(path) {
+                    Ok(bytes) => Sha256::digest(&bytes).to_vec(),
+                    // An unreadable component still changes the fingerprint.
+                    Err(_) => b"unreadable".to_vec(),
+                };
+                (name, digest)
+            })
+            .collect()
+    };
+    let mut hasher = Sha256::new();
+    for (name, digest) in &digests {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(digest);
+    }
+    hex::encode(hasher.finalize())[..12].to_owned()
+}
+
+/// The semantic cache key of one commit review:
+/// `parent..sha@engine_version+p<bundle>{+xf}{+nN}`. Digests depend on the engine, the parser
+/// bundle and the options that change what is reviewed, so all of them are in the key.
+pub fn cache_key(parent: Option<&str>, sha: &str, bundle: &str, options: &EngineOptions) -> String {
+    let mut scope = format!("+p{bundle}");
+    if options.cross_file {
+        scope.push_str("+xf");
+    }
+    if let Some(nodes) = options.max_nodes {
+        scope.push_str(&format!("+n{nodes}"));
+    }
+    format!(
+        "{}..{sha}@{}{scope}",
+        parent.unwrap_or("root"),
+        engine_version()
+    )
+}
+
 pub fn engine_linked() -> bool {
     cfg!(feature = "intentumdiff")
 }
@@ -76,6 +142,8 @@ pub struct Engine {
     repo_root: PathBuf,
     #[cfg_attr(not(feature = "intentumdiff"), allow(dead_code))]
     wasm_dir: PathBuf,
+    /// `bundle_fingerprint(wasm_dir)`, part of every cache key.
+    bundle: String,
     cache: Option<SemanticCache>,
     parallelism: usize,
     options: EngineOptions,
@@ -178,30 +246,20 @@ impl Engine {
             .run(&["rev-parse", "--show-toplevel"])
             .map(|p| PathBuf::from(p.trim()))
             .unwrap_or_else(|_| repo.to_path_buf());
+        let bundle = bundle_fingerprint(&wasm_dir);
         Ok(Engine {
             git,
             repo_root,
             wasm_dir,
+            bundle,
             cache: cache_from_env(cache_path),
             parallelism: resolve_parallelism(parallelism),
             options,
         })
     }
 
-    /// Digests depend on the options that change what is reviewed, so those are in the key.
     fn cache_key(&self, parent: Option<&str>, sha: &str) -> String {
-        let mut scope = String::new();
-        if self.options.cross_file {
-            scope.push_str("+xf");
-        }
-        if let Some(nodes) = self.options.max_nodes {
-            scope.push_str(&format!("+n{nodes}"));
-        }
-        format!(
-            "{}..{sha}@{}{scope}",
-            parent.unwrap_or("root"),
-            engine_version()
-        )
+        cache_key(parent, sha, &self.bundle, &self.options)
     }
 
     /// Attach a digest to every commit (cached commits are not re-reviewed).
@@ -642,6 +700,68 @@ mod tests {
         assert_eq!(
             unreviewed_kind(&ReviewError::Engine("boom".into())),
             "pipeline_error"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::{bundle_fingerprint, cache_key, engine_version, EngineOptions};
+
+    fn bundle(dir: &std::path::Path, wasm: &[u8]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("parser_manifest.json"),
+            r#"{"schema_version":1,"parsers":{"mfl":{"extensions":[".mfl"],"plugin_id":"mfl","wasm":"mfl_parser.wasm"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("mfl_parser.wasm"), wasm).unwrap();
+    }
+
+    #[test]
+    fn bundle_changes_change_the_cache_key() {
+        let root = std::env::temp_dir().join(format!("verlato-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        bundle(&root, b"parser v1");
+        let options = EngineOptions::default();
+        let first = bundle_fingerprint(&root);
+        assert_eq!(first.len(), 12);
+        // Stable for an unchanged bundle: cached commits are not re-reviewed.
+        assert_eq!(bundle_fingerprint(&root), first);
+        let key = cache_key(Some("aaa"), "bbb", &first, &options);
+        assert_eq!(key, format!("aaa..bbb@{}+p{first}", engine_version()));
+
+        // A rebuilt or swapped component.
+        std::fs::write(root.join("mfl_parser.wasm"), b"parser v2").unwrap();
+        let rebuilt = bundle_fingerprint(&root);
+        assert_ne!(rebuilt, first);
+        assert_ne!(cache_key(Some("aaa"), "bbb", &rebuilt, &options), key);
+
+        // An added parser.
+        std::fs::write(root.join("hcl_parser.wasm"), b"hcl").unwrap();
+        let added = bundle_fingerprint(&root);
+        assert_ne!(added, rebuilt);
+
+        // A manifest edit (a component re-routed to another extension).
+        std::fs::write(root.join("parser_manifest.json"), "{}").unwrap();
+        assert_ne!(bundle_fingerprint(&root), added);
+
+        // Files that are not part of the bundle do not matter.
+        let before = bundle_fingerprint(&root);
+        std::fs::write(root.join("README.txt"), "notes").unwrap();
+        assert_eq!(bundle_fingerprint(&root), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn options_stay_in_the_cache_key() {
+        let options = EngineOptions {
+            cross_file: true,
+            max_nodes: Some(500_000),
+        };
+        assert_eq!(
+            cache_key(None, "bbb", "0123456789ab", &options),
+            format!("root..bbb@{}+p0123456789ab+xf+n500000", engine_version())
         );
     }
 }

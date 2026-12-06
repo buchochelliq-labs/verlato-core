@@ -1,3 +1,10 @@
+## Unreleased
+
+### Fixed
+- The semantic cache key includes a fingerprint of the parser bundle (`parser_manifest.json` and
+  every `.wasm` component). Adding, rebuilding or swapping a parser re-reviews the commits instead
+  of serving digests made with the previous parsers (#22).
+
 ## 0.2.0-beta.2 (2026-12-03)
 
 The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases

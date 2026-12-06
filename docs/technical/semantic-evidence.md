@@ -26,7 +26,9 @@ For each commit, Verlato keeps a **digest**:
 Only structure and definition names are kept: no source bodies, literal values or
 IntentumDiff's raw change descriptions. Digests are cached per commit in
 `.verlato_semantic_cache.json` (commits are immutable, so later runs only review new
-commits). Files the engine cannot parse fall back to path and status evidence.
+commits). A cache key names the commit range, the engine version, a fingerprint of the parser
+bundle (`parser_manifest.json` and every `.wasm` component, hashed) and the options that change
+what is reviewed, so adding, rebuilding or swapping a parser re-reviews the affected commits. Files the engine cannot parse fall back to path and status evidence.
 
 ## Verdicts
 
