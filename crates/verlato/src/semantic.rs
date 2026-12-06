@@ -538,7 +538,7 @@ const MAX_SEMANTIC_DETAIL_CHARS: usize = 160;
 const MAX_SEMANTIC_SNIPPET_CHARS: usize = 120;
 
 /// Lines of a source file, split like Python's `bytes.splitlines` (`\n`, `\r\n`, `\r`).
-fn source_lines(content: &str) -> Vec<&[u8]> {
+pub(crate) fn source_lines(content: &str) -> Vec<&[u8]> {
     let bytes = content.as_bytes();
     let mut lines = Vec::new();
     let mut start = 0;
@@ -572,7 +572,11 @@ fn node_source(node: Option<&Value>, lines: &[&[u8]]) -> Option<String> {
     node_text(node, lines, Some(MAX_SEMANTIC_SNIPPET_CHARS))
 }
 
-fn node_text(node: Option<&Value>, lines: &[&[u8]], limit: Option<usize>) -> Option<String> {
+pub(crate) fn node_text(
+    node: Option<&Value>,
+    lines: &[&[u8]],
+    limit: Option<usize>,
+) -> Option<String> {
     let position = node?.get("position")?;
     let field = |key: &str| {
         position
@@ -1842,7 +1846,7 @@ mod tests {
         );
         // The declarative ruleset pairs them into one rename.
         let mut digest = digest;
-        crate::rules::apply(&crate::rules::Ruleset::declarative(), &mut digest);
+        crate::rules::apply(&crate::rules::Ruleset::declarative(), &mut digest, None);
         assert_eq!(digest.symbols.len(), 1);
         assert_eq!(
             digest.symbols[0].old_name.as_deref(),

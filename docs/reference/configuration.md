@@ -53,13 +53,42 @@ reports for a file, which for a third-party parser is its plugin id:
 }
 ```
 
-A value is `"declarative"` (the preset), `"off"`, or an object with `extends` (`"declarative"`,
-the default, or `"none"`) and `bumps` (rule → `major`, `minor`, `patch` or `none`). The
-`declarative` preset applies to `hcl`, `proto` and `graphql` without configuration.
+A value is `"declarative"` (the preset), `"off"`, or an object. The `declarative` preset
+applies to `hcl`, `proto` and `graphql` without configuration; Metaforge's `.mfl` (plugin id
+`mfl`) and other third-party model languages opt in by id.
 
 | Rule | Preset level | Fires when |
 |---|---|---|
+| `removed` | `major` | a definition (column, table, resource, field) was removed; only the outermost one is listed |
 | `renamed` | `major` | a definition was renamed: the engine's `RENAME`, a modification whose definition name changed, or the only deletion and addition of the same kind in the same scope |
+| `added_required` | `major` | a field was added to an existing definition, is required and has no default |
+| `made_required` | `major` | an existing field became required without a default |
+| `type_narrowed` | `major` | a field's type narrowed: `varchar(512)` → `varchar(255)`, `decimal(12,2)` → `decimal(10,2)`, `bigint` → `int`, `text` → `varchar(n)` |
+| `type_changed` | `major` | a field's type changed to an unrelated type |
+| `type_widened` | `minor` | the reverse of narrowing |
+| `added_optional` | `minor` | an optional (nullable or defaulted) field was added to an existing definition |
+| `added` | `minor` | a new top-level definition (a table, a resource) |
+
+The object form:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `extends` | `"declarative"` | start from the preset, or `"none"` (every rule `none`) |
+| `bumps` | the preset | rule → `major`, `minor`, `patch` or `none` |
+| `definition_node_types` | `["block"]` | parser node types that are definitions |
+| `attribute_node_types` | `["assignment", "attribute"]` | parser node types that are `key = value` attributes |
+| `type_attributes` | `["type"]` | attribute keys holding a field's type |
+| `default_attributes` | `["default"]` | attribute keys giving a field a default |
+| `required_when` | `{"nullable": ["false"], "null": ["false"], "optional": ["false"], "required": ["true"]}` | attribute values that make a field required |
+| `required_by_default` | `false` | whether a field with none of those attributes is required |
+| `type_families` | none | extra widening chains, narrowest first (`[["int32", "int64"]]`), checked before the built-in ones (integers, floats, `char` < `varchar` < `text`, `date` < `timestamp`) |
+
+Both revisions of a file in a ruleset language are parsed with the bundle's parser and their
+definitions compared; same-name types compare their size arguments (`decimal`/`numeric` compare
+precision, scale and integer digits). A finding's level is a floor for the item: `major` makes
+it `breaking`. Findings are recorded in the semantic evidence as `model_changes` with the
+qualified symbol, the change, `before`/`after` types and the rule, and the highest level as
+`rule_bump`. Only type values and requiredness are kept, and only for ruleset languages.
 
 Rulesets are part of the semantic cache key, so editing them re-reviews.
 

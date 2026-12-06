@@ -6,6 +6,13 @@
   built-in `declarative` preset applies to `hcl`, `proto` and `graphql`: a renamed definition
   (a Terraform resource, a protobuf message, a model column) makes the release `major` and the
   item `breaking`, whatever the commit message says (#23).
+- Model-aware breaking-change rules for schemas and data models (#24). In a ruleset language
+  both revisions of a file are parsed and their definitions compared: removing a definition,
+  adding a required field without a default, making a field required and narrowing a type
+  (`varchar(512)` → `varchar(255)`, `decimal(12,2)` → `decimal(10,2)`) are `major`; widening a
+  type, adding an optional field and adding a new definition are `minor`. Every level and the
+  parser node types and attribute keys the rules read are configurable per language. Findings
+  appear in the semantic evidence as `model_changes` and `rule_bump`.
 
 ### Fixed
 - A definition the engine reports as modified with a new name (intentumdiff-core#339) is a

@@ -449,7 +449,16 @@ impl Engine {
                                 Some((old, new)),
                             );
                             if let Some(ruleset) = self.rules.for_language(&file.language) {
-                                crate::rules::apply(ruleset, &mut file);
+                                // The rules compare whole definitions, so both revisions are
+                                // parsed with the bundle's parser; on failure they fall back to
+                                // the engine's symbols.
+                                let old_tree = self.parse_tree(&change.old_path, old, &options);
+                                let new_tree = self.parse_tree(filename, new, &options);
+                                let revisions = match (&old_tree, &new_tree) {
+                                    (Some(o), Some(n)) => Some((o, old.as_str(), n, new.as_str())),
+                                    _ => None,
+                                };
+                                crate::rules::apply(ruleset, &mut file, revisions);
                             }
                             Outcome::Reviewed(Box::new(file))
                         }
@@ -490,6 +499,25 @@ impl Engine {
             self.attach_cross_file(&changes, &sources, &mut review);
         }
         Ok(review)
+    }
+
+    /// One revision of a file as the parser's semantic tree (`parse_to_tree`).
+    #[cfg(feature = "intentumdiff")]
+    fn parse_tree(
+        &self,
+        path: &str,
+        content: &str,
+        options: &intentumdiff_rust_core::api::ReviewOptions,
+    ) -> Option<serde_json::Value> {
+        let config = serde_json::to_string(options).ok()?;
+        let wasm_dir = self.wasm_dir.to_string_lossy();
+        let parsed = std::panic::catch_unwind(|| {
+            intentumdiff_rust_core::parse_to_tree(path, content, &config, &wasm_dir)
+        })
+        .ok()?
+        .ok()?;
+        let mut parsed: serde_json::Value = serde_json::from_str(&parsed).ok()?;
+        Some(parsed["tree"].take())
     }
 
     #[cfg(feature = "intentumdiff")]

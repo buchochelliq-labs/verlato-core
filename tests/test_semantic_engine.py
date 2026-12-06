@@ -190,3 +190,19 @@ def test_semver_rules_can_be_turned_off(tmp_path: Path):
         "aws_instance.web in main.tf",
     ]
     assert item["classification"]["semver"] != "major"
+
+
+_VARS = 'variable "region" {\n  type    = string\n  default = "eu-west-1"\n}\n\nvariable "zones" {\n  type = number\n}\n'
+
+
+def test_declarative_model_rules_read_the_definitions(tmp_path: Path):
+    """#24: a removed Terraform variable is major; the rules see each block's attributes."""
+    new = 'variable "region" {\n  type    = list(string)\n  default = ["eu-west-1"]\n}\n'
+    item = _item(_repo(tmp_path, {"variables.tf": _VARS}, {"variables.tf": new}))
+    semantic = item["evidence"]["diff_summary"]["semantic"]
+    changes = {(c["symbol"], c["rule"]): c for c in semantic["model_changes"]}
+    assert set(changes) == {("variable.zones", "removed"), ("variable.region", "type_changed")}
+    region = changes[("variable.region", "type_changed")]
+    assert (region["before"], region["after"]) == ("string", "list(string)")
+    assert semantic["rule_bump"] == "major"
+    assert item["classification"]["semver"] == "major"
