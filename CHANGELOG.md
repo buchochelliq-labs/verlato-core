@@ -13,6 +13,11 @@
   type, adding an optional field and adding a new definition are `minor`. Every level and the
   parser node types and attribute keys the rules read are configurable per language. Findings
   appear in the semantic evidence as `model_changes` and `rule_bump`.
+- Release notes for model changes name each qualified symbol and what happened to it (added,
+  removed, renamed `old` to `new`, type changed from `before` to `after`, made required) and end
+  with the reason for the level ("Major bump: `users.display_name` renamed to `users.full_name`;
+  `users.email` type narrowed."). Draft items carry it as `bump_reason`, and the evidence
+  summary lists the model changes and the reason (#25).
 
 ### Fixed
 - A definition the engine reports as modified with a new name (intentumdiff-core#339) is a

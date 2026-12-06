@@ -1338,6 +1338,18 @@ pub fn render_semantic_summary(evidence: &SemanticEvidence) -> String {
             parts.push(format!("{label}: {}", symbol_list(entries)));
         }
     }
+    if let Some(reason) =
+        crate::rules::bump_reason(&evidence.model_changes, evidence.rule_bump.as_deref())
+    {
+        let changes: Vec<String> = evidence
+            .model_changes
+            .iter()
+            .take(5)
+            .map(crate::rules::change_phrase)
+            .collect();
+        parts.push(format!("model changes: {}", changes.join(", ")));
+        parts.push(format!("semver rules: {}", reason.trim_end_matches('.')));
+    }
     if !evidence.cross_file.is_empty() {
         let moved: Vec<String> = evidence
             .cross_file

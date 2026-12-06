@@ -44,6 +44,8 @@ impl SummaryStyle {
 pub const MAX_PROSE_CHARS: usize = 240;
 /// At most this many symbols are named per fact ("renamed `a` to `b`, `c` to `d` and 2 more").
 const MAX_SYMBOLS: usize = 3;
+/// Model changes named in one note before "N more".
+const MAX_MODEL_PHRASES: usize = 6;
 
 /// Titles that say nothing about the change, so the sentence comes from the evidence instead.
 const VAGUE_TITLES: &[&str] = &[
@@ -254,14 +256,20 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
             sentences.push(sentence(&clause));
         }
     }
-    if breaking {
+    // A major bump from the semver rules says why it breaks in its own sentence.
+    if breaking && !(facts.rule_major && facts.reason.is_some()) {
         let first = sentences.remove(0);
         sentences.insert(0, before_period(&first, " (breaking change)"));
-    } else if facts.possible_break && !facts.marks_break() {
+    } else if !breaking && facts.possible_break && !facts.marks_break() {
         let last = sentences.pop().unwrap_or_default();
         sentences.push(before_period(&last, " (possible breaking change)"));
     }
-    bound(&sentences.join(" "))
+    let note = bound(&sentences.join(" "));
+    // The reason is bounded on its own, so a long list of changes never cuts it off.
+    match &facts.reason {
+        Some(reason) => format!("{note} {}", bound(reason)),
+        None => note,
+    }
 }
 
 /// "updated `src/app.py`; added `docs/x.md`" from the changed files.
@@ -410,6 +418,12 @@ struct Facts {
     signature: Vec<String>,
     extended: Vec<String>,
     added: Vec<String>,
+    /// Declarative-model changes from the semver rulesets, as phrases (#25).
+    model: Vec<String>,
+    /// Why the rulesets set the release level ("Major bump: …").
+    reason: Option<String>,
+    /// The rulesets made the release major (a decided, not a possible, break).
+    rule_major: bool,
     possible_break: bool,
     style_only: bool,
     refactor_only: bool,
@@ -427,11 +441,25 @@ impl Facts {
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|word| word == name)
         };
+        // Symbols a model finding already describes are not repeated as plain symbol facts.
+        let covered: Vec<&str> = semantic
+            .model_changes
+            .iter()
+            .flat_map(|c| std::iter::once(c.symbol.as_str()).chain(c.old_symbol.as_deref()))
+            .collect();
+        let is_covered = |symbol: &str| {
+            symbol
+                .split(" -> ")
+                .any(|part| covered.contains(&part.trim()))
+        };
         let public = |entries: &[String]| -> Vec<(String, String)> {
             entries
                 .iter()
                 .filter_map(|entry| {
                     let (symbol, path) = entry.split_once(" in ").unwrap_or((entry.as_str(), ""));
+                    if is_covered(symbol) {
+                        return None;
+                    }
                     let bare = symbol.rsplit('.').next().unwrap_or("").trim();
                     let private = bare.starts_with('_') || bare.is_empty();
                     (!private && !(!path.is_empty() && is_test_path(path)))
@@ -468,8 +496,30 @@ impl Facts {
             Vec::new()
         };
         let quote = |list: Vec<String>| list.into_iter().map(|n| format!("`{n}`")).collect();
+        let mut model: Vec<String> = Vec::new();
+        // Breaking findings first, in the order the evidence holds them.
+        for change in &semantic.model_changes {
+            let phrase = crate::rules::change_phrase(change);
+            if !model.contains(&phrase) {
+                model.push(phrase);
+            }
+        }
+        if model.len() > MAX_MODEL_PHRASES {
+            let more = model.len() - MAX_MODEL_PHRASES;
+            model.truncate(MAX_MODEL_PHRASES);
+            model.push(format!("{more} more model change(s)"));
+        }
         Self {
-            possible_break: !semantic.api_break_candidates().is_empty(),
+            possible_break: semantic
+                .api_break_candidates()
+                .iter()
+                .any(|entry| !is_covered(entry.split(" in ").next().unwrap_or(entry))),
+            reason: crate::rules::bump_reason(
+                &semantic.model_changes,
+                semantic.rule_bump.as_deref(),
+            ),
+            rule_major: semantic.rule_bump.as_deref() == Some("major"),
+            model,
             renamed,
             removed: quote(names(&semantic.removed_symbols)),
             signature: quote(names(&semantic.signature_changes)),
@@ -481,7 +531,8 @@ impl Facts {
     }
 
     fn has_symbols(&self) -> bool {
-        !(self.renamed.is_empty()
+        !(self.model.is_empty()
+            && self.renamed.is_empty()
             && self.removed.is_empty()
             && self.signature.is_empty()
             && self.extended.is_empty()
@@ -495,7 +546,8 @@ impl Facts {
         let part = |verb: &str, list: &[String]| {
             (!list.is_empty()).then(|| format!("{verb} {}", enumerate(list)))
         };
-        let mut parts: Vec<String> = [
+        let mut parts: Vec<String> = self.model.clone();
+        let code: Vec<String> = [
             part("renamed", &self.renamed),
             part("removed", &self.removed),
             part("changed the signature of", &self.signature),
@@ -503,6 +555,7 @@ impl Facts {
         .into_iter()
         .flatten()
         .collect();
+        parts.extend(code);
         if self.marks_break() {
             if let Some(last) = parts.last_mut() {
                 last.push_str(" (possible breaking change)");
@@ -582,6 +635,88 @@ mod tests {
             semantic,
             files: &[],
         })
+    }
+
+    /// The sample `.mfl` history of #25: a column renamed, a type narrowed, a column added.
+    fn model_evidence() -> SemanticEvidence {
+        use crate::semantic::ModelChange;
+        let change = |symbol: &str, kind: &str, rule: &str, bump: &str| ModelChange {
+            symbol: symbol.into(),
+            change: kind.into(),
+            file: "model/app.mfl".into(),
+            old_symbol: None,
+            before: None,
+            after: None,
+            rule: rule.into(),
+            bump: bump.into(),
+        };
+        let mut renamed = change("users.full_name", "renamed", "renamed", "major");
+        renamed.old_symbol = Some("users.display_name".into());
+        let mut narrowed = change("users.email", "type_changed", "type_narrowed", "major");
+        narrowed.before = Some("varchar(512)".into());
+        narrowed.after = Some("varchar(255)".into());
+        let mut semantic = evidence("behavioral");
+        semantic.languages = vec!["mfl".into()];
+        semantic.added_symbols = vec!["users.nickname in model/app.mfl".into()];
+        semantic.renamed_symbols =
+            vec!["users.display_name -> users.full_name in model/app.mfl".into()];
+        semantic.model_changes = vec![
+            renamed,
+            narrowed,
+            change("users.nickname", "added", "added_optional", "minor"),
+        ];
+        semantic.rule_bump = Some("major".into());
+        semantic
+    }
+
+    #[test]
+    fn model_changes_name_symbol_change_and_bump_reason() {
+        let semantic = model_evidence();
+        assert_eq!(
+            note("wip", "breaking", Some(&semantic)),
+            "Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` \
+             from `varchar(512)` to `varchar(255)`; added `users.nickname`. Major bump: \
+             `users.display_name` renamed to `users.full_name`; `users.email` type narrowed."
+        );
+        // A descriptive title keeps its sentence; the facts and the reason follow.
+        assert_eq!(
+            note("fix: shorten user emails", "breaking", Some(&semantic)),
+            "Fixed shorten user emails. Renamed `users.display_name` to `users.full_name`; \
+             changed the type of `users.email` from `varchar(512)` to `varchar(255)`; added \
+             `users.nickname`. Major bump: `users.display_name` renamed to `users.full_name`; \
+             `users.email` type narrowed."
+        );
+    }
+
+    #[test]
+    fn a_minor_model_change_gives_its_reason() {
+        let mut semantic = model_evidence();
+        semantic.model_changes.drain(..2);
+        semantic.renamed_symbols.clear();
+        semantic.rule_bump = Some("minor".into());
+        semantic.verdict = "additive".into();
+        assert_eq!(
+            note("wip", "added", Some(&semantic)),
+            "Added `users.nickname`. Minor bump: optional field `users.nickname` added."
+        );
+    }
+
+    #[test]
+    fn the_reason_survives_a_long_list_of_changes() {
+        let mut semantic = model_evidence();
+        let template = semantic.model_changes[2].clone();
+        for i in 0..20 {
+            let mut extra = template.clone();
+            extra.symbol = format!("users.a_rather_long_column_name_{i}");
+            semantic.model_changes.push(extra);
+        }
+        let text = note("wip", "breaking", Some(&semantic));
+        // The facts are bounded (with an ellipsis); the reason is kept whole after them.
+        assert!(text.contains("…"), "{text}");
+        assert!(
+            text.ends_with("Major bump: `users.display_name` renamed to `users.full_name`; `users.email` type narrowed."),
+            "{text}"
+        );
     }
 
     #[test]

@@ -408,6 +408,79 @@ fn pair_renames(file: &mut FileSemantics) {
 }
 
 // ---------------------------------------------------------------------------
+// release-note wording (#25)
+// ---------------------------------------------------------------------------
+
+const MAX_REASONS: usize = 3;
+
+/// What happened to the definition, for a release note: "renamed `a` to `b`", "changed the type
+/// of `users.email` from `varchar(512)` to `varchar(255)`", "added required `users.tenant_id`".
+pub fn change_phrase(change: &ModelChange) -> String {
+    let symbol = format!("`{}`", change.symbol);
+    match (change.change.as_str(), change.rule.as_str()) {
+        ("renamed", _) => match &change.old_symbol {
+            Some(old) => format!("renamed `{old}` to {symbol}"),
+            None => format!("renamed {symbol}"),
+        },
+        ("removed", _) => format!("removed {symbol}"),
+        ("type_changed", _) => match (&change.before, &change.after) {
+            (Some(before), Some(after)) => {
+                format!("changed the type of {symbol} from `{before}` to `{after}`")
+            }
+            _ => format!("changed the type of {symbol}"),
+        },
+        ("made_required", _) => format!("made {symbol} required"),
+        ("added", "added_required") => format!("added required {symbol}"),
+        _ => format!("added {symbol}"),
+    }
+}
+
+/// Why a finding sets the level: "`users.email` type narrowed".
+fn reason_phrase(change: &ModelChange) -> String {
+    let symbol = format!("`{}`", change.symbol);
+    match change.rule.as_str() {
+        "renamed" => match &change.old_symbol {
+            Some(old) => format!("`{old}` renamed to {symbol}"),
+            None => format!("{symbol} renamed"),
+        },
+        "removed" => format!("{symbol} removed"),
+        "type_narrowed" => format!("{symbol} type narrowed"),
+        "type_widened" => format!("{symbol} type widened"),
+        "type_changed" => format!("{symbol} type changed"),
+        "made_required" => format!("{symbol} made required"),
+        "added_required" => format!("required field {symbol} added without a default"),
+        "added_optional" => format!("optional field {symbol} added"),
+        _ => format!("{symbol} added"),
+    }
+}
+
+/// The reason for the release level the rules set: "Major bump: `users.display_name` renamed
+/// to `users.full_name`; `users.email` type narrowed." Only the findings at that level are named.
+pub fn bump_reason(changes: &[ModelChange], rule_bump: Option<&str>) -> Option<String> {
+    let level = rule_bump.filter(|l| level_rank(l) > 0)?;
+    let deciding: Vec<String> = changes
+        .iter()
+        .filter(|c| c.bump == level)
+        .map(reason_phrase)
+        .collect();
+    if deciding.is_empty() {
+        return None;
+    }
+    let mut text = deciding
+        .iter()
+        .take(MAX_REASONS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if deciding.len() > MAX_REASONS {
+        text.push_str(&format!(" and {} more", deciding.len() - MAX_REASONS));
+    }
+    let mut level = level.to_owned();
+    level[..1].make_ascii_uppercase();
+    Some(format!("{level} bump: {text}."))
+}
+
+// ---------------------------------------------------------------------------
 // model rules (#24): definitions and their attributes, compared across revisions
 // ---------------------------------------------------------------------------
 
@@ -1244,6 +1317,60 @@ mod tests {
         assert!(error(json!({"mfl": {"type_attributes": "type"}})).contains("list of strings"));
         assert!(error(json!({"mfl": {"required_by_default": "yes"}})).contains("true or false"));
         assert!(error(json!({"mfl": {"type_families": [["a", 1]]}})).contains("list of strings"));
+    }
+
+    fn change(symbol: &str, change: &str, rule: &str, bump: &str) -> ModelChange {
+        ModelChange {
+            symbol: symbol.into(),
+            change: change.into(),
+            file: "model/app.mfl".into(),
+            old_symbol: None,
+            before: None,
+            after: None,
+            rule: rule.into(),
+            bump: bump.into(),
+        }
+    }
+
+    #[test]
+    fn phrases_name_the_symbol_and_the_change() {
+        let mut renamed = change("users.full_name", "renamed", "renamed", "major");
+        renamed.old_symbol = Some("users.display_name".into());
+        let mut narrowed = change("users.email", "type_changed", "type_narrowed", "major");
+        narrowed.before = Some("varchar(512)".into());
+        narrowed.after = Some("varchar(255)".into());
+        let added = change("users.nickname", "added", "added_optional", "minor");
+        let required = change("users.tenant_id", "added", "added_required", "major");
+        let removed = change("users.legacy", "removed", "removed", "major");
+        let made = change("users.bio", "made_required", "made_required", "major");
+        let phrases: Vec<String> = [&renamed, &narrowed, &added, &required, &removed, &made]
+            .iter()
+            .map(|c| change_phrase(c))
+            .collect();
+        assert_eq!(
+            phrases,
+            vec![
+                "renamed `users.display_name` to `users.full_name`",
+                "changed the type of `users.email` from `varchar(512)` to `varchar(255)`",
+                "added `users.nickname`",
+                "added required `users.tenant_id`",
+                "removed `users.legacy`",
+                "made `users.bio` required",
+            ]
+        );
+        assert_eq!(
+            bump_reason(&[renamed.clone(), narrowed.clone(), added.clone()], Some("major")).unwrap(),
+            "Major bump: `users.display_name` renamed to `users.full_name`; `users.email` type narrowed."
+        );
+        assert_eq!(
+            bump_reason(std::slice::from_ref(&added), Some("minor")).unwrap(),
+            "Minor bump: optional field `users.nickname` added."
+        );
+        let many = vec![removed.clone(); 5];
+        assert!(bump_reason(&many, Some("major"))
+            .unwrap()
+            .ends_with(" and 2 more."));
+        assert!(bump_reason(&[added], None).is_none());
     }
 
     #[test]

@@ -55,6 +55,7 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
 | `status`, `hidden` | the [review status](../guide/concepts.md#review-status) |
 | `reviewed_by`, `reviewed_at`, `edited_summary` | the reviewer's decision |
 | `summary_provenance` | for applied suggestions: provider, model, prompt hash, tone, style, response metadata and time |
+| `bump_reason` | why the [semver rules](configuration.md#semver-rules) set the item's level, naming the deciding changes ("Major bump: `users.email` type narrowed."); only when a rule decided it |
 | `diff_engine` | `intentumdiff` or `git` |
 | `fragments` | the release-note fragments that wrote or extended the item (only when there are any) |
 | `semantic` | the IntentumDiff review (below), or `null` with the `git` engine |
@@ -87,6 +88,21 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
   "summary": "IntentumDiff semantic review: additive changes only; ...",
   "extended_signatures": []
 }
+```
+
+In a language with a [semver ruleset](configuration.md#semver-rules) the block also has
+`model_changes` and `rule_bump`:
+
+```json
+"model_changes": [
+  {"symbol": "users.full_name", "change": "renamed", "old_symbol": "users.display_name",
+   "file": "model/app.mfl", "rule": "renamed", "bump": "major"},
+  {"symbol": "users.email", "change": "type_changed", "before": "varchar(512)",
+   "after": "varchar(255)", "file": "model/app.mfl", "rule": "type_narrowed", "bump": "major"},
+  {"symbol": "users.nickname", "change": "added", "file": "model/app.mfl",
+   "rule": "added_optional", "bump": "minor"}
+],
+"rule_bump": "major"
 ```
 
 `verdict` is one of `behavioral`, `additive`, `refactor-only`, `style-only` and `unreviewed`

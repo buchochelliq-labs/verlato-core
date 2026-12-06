@@ -176,6 +176,11 @@ def test_a_renamed_terraform_resource_is_a_breaking_change(tmp_path: Path):
     assert item["classification"]["semver"] == "major"
     assert item["classification"]["kind"] == "breaking"
     assert "semantic:rule:renamed" in item["evidence"]["commit_signals"]
+    # #25: the note names the rename and gives the reason for the bump.
+    assert item["content"]["summary"] == (
+        "Renamed `aws_instance.web` to `aws_instance.app`. "
+        "Major bump: `aws_instance.web` renamed to `aws_instance.app`."
+    )
 
 
 def test_semver_rules_can_be_turned_off(tmp_path: Path):

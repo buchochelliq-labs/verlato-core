@@ -173,6 +173,10 @@ pub struct DraftItem {
     pub summary_provenance: Option<Map<String, Value>>,
     pub hidden: bool,
     pub semantic: Option<Value>,
+    /// Why the semver rules set this item's level ("Major bump: `users.email` type
+    /// narrowed."); absent when no ruleset finding decided it (#25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bump_reason: Option<String>,
     pub diff_engine: String,
     /// The release-note fragments that wrote or extended this item.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -307,6 +311,13 @@ fn repository_url(cwd: &Path) -> Option<String> {
     normalize_remote_url(&Git::new(cwd).remote_origin_url()?)
 }
 
+/// The semver rules' reason for an item's level, from its semantic evidence.
+fn bump_reason(semantic: &Value) -> Option<String> {
+    let changes: Vec<crate::semantic::ModelChange> =
+        serde_json::from_value(semantic.get("model_changes")?.clone()).ok()?;
+    crate::rules::bump_reason(&changes, semantic.get("rule_bump")?.as_str())
+}
+
 fn build_sections(items: &[ChangeItem], changelog: &ChangelogConfig) -> Vec<DraftSection> {
     let mut grouped: IndexMap<String, Vec<DraftItem>> = IndexMap::new();
     for item in items {
@@ -364,6 +375,7 @@ fn build_sections(items: &[ChangeItem], changelog: &ChangelogConfig) -> Vec<Draf
             } else {
                 "git".into()
             },
+            bump_reason: semantic.as_ref().and_then(bump_reason),
             semantic,
             fragments: crate::fragments::paths_of(&item.evidence.commit_signals),
         });
