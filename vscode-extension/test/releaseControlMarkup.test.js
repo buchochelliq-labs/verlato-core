@@ -1,7 +1,17 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { buildReleaseActivityHtml, buildReleaseControlHtml, buildReleaseReleasesHtml } = require("../dist/webview/releaseControlMarkup");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const {
+  buildReleaseActivityHtml,
+  buildReleaseControlHtml,
+  buildReleaseReleasesHtml,
+  explainProblem,
+  semanticFlags,
+  suggestNextVersion,
+} = require("../dist/webview/releaseControlMarkup");
 const manifest = require("../package.json");
 
 const modelSettings = {
@@ -55,13 +65,11 @@ test("renders sticky scan progress inside the release control view", () => {
 
   assert.match(html, /class="progress-strip scan"/);
   assert.match(html, /<vscode-progress-bar long-running-threshold="1000"><\/vscode-progress-bar>/);
-  assert.match(html, /Processing diffs/);
-  assert.match(html, /class="process-rail"/);
-  assert.match(html, /Diffs/);
-  assert.match(html, /Conventional commits/);
-  assert.match(html, /Intent inference/);
-  assert.match(html, /Release notes/);
-  assert.match(html, /data-action="cancel"/);
+  assert.match(html, /Drafting release notes/);
+  assert.match(html, /Reading commits from v1\.0\.0 to HEAD/);
+  assert.match(html, /\.progress-strip \{\s+position: sticky;/);
+  assert.doesNotMatch(html, /class="process-rail"/);
+  assert.match(html, /class="progress-stop"/);
   assert.match(html, /data-action="cancelRequest" data-request="7"/);
   assert.match(html, /Stop/);
 });
@@ -87,10 +95,11 @@ test("renders model suggestion progress without generic scan copy", () => {
 
   assert.match(html, /data-model-busy="true"/);
   assert.match(html, /class="progress-strip suggest model-work"/);
-  assert.match(html, /Generating suggestions/);
-  assert.match(html, /Inferring intent from all rendered release-note items with gemma4:latest/);
-  assert.doesNotMatch(html, /Scanning v1\.0\.0\.\.HEAD/);
-  assert.match(html, /body\[data-model-busy="true"\] button\[data-action="suggestAll"\]/);
+  assert.match(html, /Asking the model for better wording/);
+  assert.match(html, /Suggesting wording for every change with gemma4:latest/);
+  assert.doesNotMatch(html, /Drafting release notes/);
+  assert.match(html, /body\[data-model-busy="true"\] \.model-action/);
+  assert.match(html, /MODEL_ACTIONS = \['suggestAll', 'suggest'/);
 });
 
 test("renders running substatus and determinate progress when progress telemetry is available", () => {
@@ -160,7 +169,7 @@ test("keeps unknown running commands indeterminate", () => {
     ],
   });
 
-  assert.match(html, /Running Verlato/);
+  assert.match(html, /<strong>Working<\/strong>/);
   assert.match(html, /<vscode-progress-bar long-running-threshold="1000"><\/vscode-progress-bar>/);
   assert.doesNotMatch(html, /value="\d+"/);
 });
@@ -185,7 +194,7 @@ test("does not show running controls when busy has no active request", () => {
     ],
   });
 
-  assert.doesNotMatch(html, /Running Verlato/);
+  assert.doesNotMatch(html, /<strong>Working<\/strong>/);
   assert.doesNotMatch(html, /class="progress-strip/);
   assert.doesNotMatch(html, /class="stop" data-action="cancel"/);
   assert.doesNotMatch(html, /class="progress-stop"/);
@@ -256,12 +265,14 @@ test("renders prompt payload telemetry toggle in the model panel", () => {
   assert.match(disabledHtml, /data-action="togglePromptPayloads"/);
   assert.match(disabledHtml, /data-action="toggleReasoningPayloads"/);
   assert.match(disabledHtml, /data-action="togglePayloadRedaction"/);
-  assert.match(disabledHtml, /class="section tree-section model-panel"/);
-  assert.match(disabledHtml, /Prompt payloads/);
-  assert.match(disabledHtml, /Reasoning payloads/);
-  assert.match(disabledHtml, /Payload redaction/);
-  assert.match(disabledHtml, /<small>Off<\/small>/);
-  assert.match(enabledHtml, /<small>On<\/small>/);
+  assert.match(disabledHtml, /<details class="panel model-panel">/);
+  assert.match(disabledHtml, /Wording and model/);
+  assert.match(disabledHtml, /Show prompts in the Activity Log/);
+  assert.match(disabledHtml, /Show the model's reasoning/);
+  assert.match(disabledHtml, /Hide likely secrets in logged prompts/);
+  assert.match(disabledHtml, /data-action="togglePromptPayloads" aria-pressed="false">Off<\/button>/);
+  assert.match(enabledHtml, /data-action="togglePromptPayloads" aria-pressed="true">On<\/button>/);
+  assert.match(disabledHtml, /data-action="togglePayloadRedaction" aria-pressed="true">On<\/button>/);
 });
 
 test("renders MCP server status and start control", () => {
@@ -291,33 +302,34 @@ test("renders MCP server status and start control", () => {
     },
   });
 
-  assert.match(notRunningHtml, /class="mcp-status not-running"/);
+  assert.match(notRunningHtml, /class="setting-row mcp-status not-running"/);
   assert.match(notRunningHtml, /MCP server/);
   assert.match(notRunningHtml, /Not running/);
   assert.match(notRunningHtml, /data-action="startMcpServer"/);
-  assert.match(notRunningHtml, /<small>Start<\/small>/);
-  assert.match(runningHtml, /class="mcp-status running"/);
+  assert.match(notRunningHtml, /data-action="startMcpServer">Start<\/button>/);
+  assert.match(runningHtml, /class="setting-row mcp-status running"/);
   assert.match(runningHtml, /Running/);
-  assert.match(runningHtml, /<small>Show<\/small>/);
+  assert.match(runningHtml, /data-action="startMcpServer">Show terminal<\/button>/);
 });
 
-test("renders current model as a clickable hover badge", () => {
+test("shows the current model with a change control and full settings on hover", () => {
   const html = buildReleaseControlHtml({
     modelSettings: { ...modelSettings, provider: "ollama", model: "gemma4:latest", suggestionCount: 3 },
     range,
     busy: false,
   });
 
-  assert.match(html, /class="model-badge" data-action="changeModel"/);
-  assert.match(html, /<span class="model-mark"><svg class="verlato-icon intent"/);
-  assert.match(html, /<span class="model-name">gemma4:latest<\/span>/);
+  assert.match(html, /<summary>Wording and model<span>gemma4:latest, release note tone<\/span><\/summary>/);
+  assert.match(html, /<div><span>Model<\/span><small>gemma4:latest, running on this machine<\/small><\/div>\s+<button data-action="changeModel">Change<\/button>/);
   assert.match(html, /Provider: ollama/);
   assert.match(html, /Suggestions: 3/);
   assert.match(html, /Parallelism: 2/);
   assert.match(html, /Streaming: on/);
+  assert.match(html, /class="selected" aria-pressed="true" data-action="setTone" data-tone="release-note">Release note</);
+  assert.match(html, /data-command="verlato\.openSettings" data-query="verlato\.modelPrivacy"/);
 });
 
-test("renders repository sources as clickable data in the release control view", () => {
+test("offers repository refs in the range pickers and a dismissible status notice", () => {
   const html = buildReleaseControlHtml({
     modelSettings,
     range,
@@ -337,32 +349,38 @@ test("renders repository sources as clickable data in the release control view",
       releases: [],
       unpublishedCount: 3,
     },
-    statusMessage: "Repository activity loaded: 1 recent commit(s), 1 branch(es), 1 tag(s).",
+    statusMessage: "Up to date: 1 tag, 1 branch, 1 recent commit.",
   });
+  const base = html.match(/<select id="base"[\s\S]*?<\/select>/)?.[0] ?? "";
+  const head = html.match(/<select id="head"[\s\S]*?<\/select>/)?.[0] ?? "";
 
-  assert.match(html, /Repository activity loaded: 1 recent commit/);
-  assert.match(html, /<details class="section tree-section sources-panel" id="sources-panel">/);
-  assert.match(html, /CONVENTIONAL COMMITS/);
-  assert.match(html, /data-action="openSources"/);
-  assert.match(html, /<details class="source-dropdown" id="source-picker">/);
-  assert.doesNotMatch(html, /<details class="source-dropdown" id="source-picker" open>/);
-  assert.match(html, /data-action="closeSources"/);
-  assert.match(html, /PRs From Commits/);
-  assert.match(html, /Recent Commits/);
-  assert.match(html, /Add release control UX/);
-  assert.match(html, /class="pr-toggle" type="checkbox" data-ref="f954ba2" data-refs="f954ba2"/);
-  assert.match(html, /class="source-toggle" type="checkbox" data-ref="f954ba2" data-refs="f954ba2"/);
-  assert.match(html, /data-action="useHead" data-ref="f954ba2"/);
-  assert.match(html, /\.source-row\.auto-selected-source/);
-  assert.match(html, /auto-selected-chip/);
-  assert.match(html, /<span class="source-state"><\/span>/);
+  assert.match(html, /<div class="notice" role="status">/);
+  assert.match(html, /Up to date: 1 tag, 1 branch, 1 recent commit\./);
+  assert.match(html, /data-action="dismissNotice"/);
+  assert.match(html, /<label for="base">Since<\/label>/);
+  assert.match(html, /<label for="head">Up to<\/label>/);
+  assert.match(base, /<optgroup label="Tags"><option value="v1\.0\.0" data-related-refs="v1\.0\.0" selected>v1\.0\.0<\/option><\/optgroup>/);
+  assert.match(base, /<optgroup label="Pull requests"><option value="f954ba2"[^>]*>PR #12 \(Add release control UX\)<\/option>/);
+  assert.match(base, /<optgroup label="Branches"><option value="main"/);
+  assert.match(head, /<optgroup label="Current commit"><option value="HEAD" data-related-refs="HEAD" selected>HEAD<\/option>/);
+  assert.match(head, /<option value="f954ba2"[^>]*>f954ba2 Add release control UX<\/option>/);
+  assert.doesNotMatch(html, /id="sources-panel"/);
+  assert.doesNotMatch(html, /type="checkbox"/);
 });
 
-test("places all release control sections in one left stack", () => {
+test("orders the draft screen as range, review list, wording panel, then write bar", () => {
   const html = buildReleaseControlHtml({
     modelSettings,
     range,
     busy: false,
+    document: {
+      version: "Unreleased",
+      base_ref: "v1.0.0",
+      head_ref: "HEAD",
+      item_count: 1,
+      rendered: { "github-release": "", changelog: "" },
+      sections: [{ title: "Added", items: [draftItem({ id: "ci_1", title: "Add CSV export" })] }],
+    },
     overview: {
       branches: [],
       tags: [],
@@ -371,19 +389,61 @@ test("places all release control sections in one left stack", () => {
       unpublishedCount: 0,
     },
   });
-  const operations = html.match(/<aside class="operations">([\s\S]*?)<\/aside>/)?.[1] ?? "";
-  const metaIndex = operations.indexOf('class="meta"');
-  const changesIndex = operations.indexOf('id="changes-panel"');
-  const sourcesIndex = operations.indexOf('id="sources-panel"');
-  const modelIndex = operations.indexOf('class="section tree-section model-panel"');
-  const releasesIndex = operations.indexOf('id="releases-panel"');
+  const rangeIndex = html.indexOf('id="range-panel"');
+  const changesIndex = html.indexOf('id="changes-panel"');
+  const modelIndex = html.indexOf('class="panel model-panel"');
+  const writeIndex = html.indexOf('<footer class="write-bar">');
 
+  assert.match(html, /<body[^>]* data-screen="draft"[^>]*>/);
+  assert.match(html, /<body[^>]* data-has-footer="true"[^>]*>/);
   assert.doesNotMatch(html, /class="workspace"/);
-  assert.ok(metaIndex > -1);
-  assert.ok(changesIndex > metaIndex);
-  assert.ok(sourcesIndex > changesIndex);
-  assert.ok(modelIndex > sourcesIndex);
-  assert.ok(releasesIndex > modelIndex);
+  assert.doesNotMatch(html, /class="process-rail"/);
+  assert.doesNotMatch(html, /id="sources-panel"/);
+  assert.doesNotMatch(html, /id="releases-panel"/);
+  assert.ok(rangeIndex > -1);
+  assert.ok(changesIndex > rangeIndex);
+  assert.ok(modelIndex > changesIndex);
+  assert.ok(writeIndex > modelIndex);
+});
+
+test("welcomes a first-time user when nothing is drafted yet", () => {
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    overview: { branches: [], tags: [{ name: "v1.0.0" }], commits: [], releases: [], unpublishedCount: 0 },
+  });
+
+  assert.match(html, /<body[^>]* data-screen="welcome"[^>]*>/);
+  assert.doesNotMatch(html, /<body[^>]* data-has-footer/);
+  assert.match(html, /<h1>Release notes from what your code actually changed<\/h1>/);
+  assert.match(html, /<button class="primary wide" data-action="scan">Draft release notes<\/button>/);
+  assert.match(html, /<ol class="steps">/);
+  assert.match(html, /No model, account or network needed/);
+  assert.match(html, /data-command="verlato\.openWalkthrough"/);
+  assert.match(html, /data-action="changeModel">Choose an AI model</);
+  assert.doesNotMatch(html, /<footer class="write-bar">/);
+  assert.doesNotMatch(html, /id="changes-panel"/);
+});
+
+test("shows a loading state before the repository has been read", () => {
+  const html = buildReleaseControlHtml({ modelSettings, range, busy: true });
+
+  assert.match(html, /<body[^>]* data-screen="loading"[^>]*>/);
+  assert.match(html, /Reading tags, branches and commits/);
+  assert.doesNotMatch(html, /class="panel model-panel"/);
+});
+
+test("explains that the range starts ten commits back when there are no tags", () => {
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "HEAD~10", head: "HEAD", version: "Unreleased" },
+    busy: false,
+    overview: { branches: [], tags: [], commits: [], releases: [], unpublishedCount: 0 },
+  });
+
+  assert.match(html, /class="field-hint">[^<]*no tags[^<]*10 commits back/i);
+  assert.match(html, /<option value="HEAD~10" data-related-refs="HEAD~10" selected>HEAD~10<\/option>/);
 });
 
 test("renders draft range refs as selections and excludes released commits", () => {
@@ -411,57 +471,35 @@ test("renders draft range refs as selections and excludes released commits", () 
       unpublishedCount: 1,
     },
   });
-  const basePicker = html.match(/<details class="source-dropdown base-tree-picker" id="base-picker">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  const base = html.match(/<select id="base"[\s\S]*?<\/select>/)?.[0] ?? "";
+  const head = html.match(/<select id="head"[\s\S]*?<\/select>/)?.[0] ?? "";
 
-  assert.match(html, /<select id="base" class="backing-select" multiple aria-hidden="true" tabindex="-1"/);
-  assert.match(html, /<details class="source-dropdown base-tree-picker" id="base-picker">/);
-  assert.match(basePicker, /<vscode-tree id="base-tree" multi-select indent-guides="always">/);
-  assert.match(basePicker, /<vscode-tree-item open>\s+Branches\s+<span slot="description">2<\/span>/);
-  assert.match(basePicker, /data-ref="main" data-related-refs="main,abc1234,bbb2222,opn1111,ccc3333"/);
-  assert.match(basePicker, /<span>main - abc1234<\/span>/);
-  assert.match(basePicker, /data-ref="maintenance" data-related-refs="maintenance,ccc3333"/);
-  assert.match(basePicker, /<span>maintenance - ccc3333<\/span>/);
-  assert.match(basePicker, /<span>PR #12<\/span>/);
-  assert.match(basePicker, /Merged \| 2 commits/);
-  assert.match(basePicker, /abc1234 - Unreleased work/);
-  assert.match(basePicker, /data-ref="abc1234" data-related-refs="abc1234,bbb2222" data-release-root="true"/);
-  assert.match(basePicker, /bbb2222 - Earlier unreleased work/);
-  assert.match(basePicker, /<span>PR #14<\/span>/);
-  assert.match(basePicker, /Open \| 1 commit/);
-  assert.match(basePicker, /opn1111 - Open PR work/);
-  assert.doesNotMatch(basePicker, /PR #13/);
-  assert.doesNotMatch(basePicker, /Closed without merge/);
-  assert.equal((basePicker.match(/ccc3333 - Independent older work \*/g) ?? []).length, 2);
-  assert.match(basePicker, /class="base-tree-item duplicated-ref" data-ref="ccc3333"/);
-  assert.match(basePicker, /data-duplicated="true"/);
+  assert.doesNotMatch(base, / multiple/);
+  assert.doesNotMatch(html, /<vscode-tree/);
   assert.doesNotMatch(html, /<vscode-multi-select id="base"/);
-  assert.match(html, /<select id="head"/);
   assert.doesNotMatch(html, /<input id="base"/);
   assert.doesNotMatch(html, /<input id="head"/);
-  assert.doesNotMatch(html, /data-action="selectAllBase"/);
-  assert.doesNotMatch(html, /data-action="unselectAllBase"/);
-  assert.doesNotMatch(html, />Select all<\/button>/);
-  assert.doesNotMatch(html, />Unselect all<\/button>/);
-  assert.match(html, /<option value="abc1234" data-related-refs="abc1234,bbb2222" data-release-root="true">PR #12 - 2 commit\(s\)<\/option>/);
-  assert.doesNotMatch(html, /PR #13 - Closed without merge/);
-  assert.match(html, /<option value="opn1111" data-related-refs="opn1111" data-release-root="true">PR #14 - Open PR work<\/option>/);
-  assert.match(html, /<option value="bbb2222" data-related-refs="bbb2222,opn1111,ccc3333">bbb2222 - Earlier unreleased work<\/option>/);
-  assert.match(html, /<option value="ccc3333" data-related-refs="ccc3333" data-release-root="true">ccc3333 - Independent older work<\/option>/);
-  assert.match(html, /function recomputeBaseSelection\(\)/);
-  assert.match(html, /recomputeBaseSelection\(\);\n    }\n    function syncBaseSelection/);
-  assert.match(html, /function expandRelatedRefs\(control, refs\)/);
-  assert.match(html, /expandRelatedRefs\(base, manualRefs\)\.forEach/);
-  assert.match(html, /class="source-toggle" type="checkbox" data-ref="main" data-refs="main,abc1234,bbb2222,opn1111,ccc3333"/);
-  assert.match(html, /class="source-toggle" type="checkbox" data-ref="maintenance" data-refs="maintenance,ccc3333"/);
-  assert.match(html, /class="source-toggle" type="checkbox" data-ref="abc1234" data-refs="abc1234,bbb2222,opn1111,ccc3333"/);
-  assert.match(html, /class="source-toggle" type="checkbox" data-ref="bbb2222" data-refs="bbb2222,opn1111,ccc3333" data-unselect-refs="abc1234,bbb2222"/);
-  assert.doesNotMatch(html, /def5678 - Already shipped/);
+  assert.doesNotMatch(html, /type="checkbox"/);
+  assert.match(base, /<optgroup label="Tags"><option value="v1\.0\.0" data-related-refs="v1\.0\.0" selected>v1\.0\.0<\/option><\/optgroup>/);
+  assert.match(base, /<optgroup label="Pull requests"><option value="abc1234" data-related-refs="abc1234,bbb2222" data-release-root="true">PR #12 \(2 commits\)<\/option>/);
+  assert.match(base, /<option value="opn1111" data-related-refs="opn1111" data-release-root="true">PR #14 \(Open PR work\)<\/option>/);
+  assert.match(base, /<optgroup label="Branches"><option value="main" data-related-refs="main,abc1234,bbb2222,opn1111,ccc3333">main<\/option><option value="maintenance" data-related-refs="maintenance,ccc3333">maintenance<\/option><\/optgroup>/);
+  assert.match(base, /<optgroup label="Commits"><option value="bbb2222" data-related-refs="bbb2222,opn1111,ccc3333">bbb2222 Earlier unreleased work<\/option>/);
+  assert.match(base, /<option value="ccc3333" data-related-refs="ccc3333" data-release-root="true">ccc3333 Independent older work<\/option>/);
+  assert.equal((base.match(/value="ccc3333"/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /PR #13/);
+  assert.doesNotMatch(html, /Closed without merge/);
+  assert.doesNotMatch(html, /Already shipped/);
+  assert.match(head, /<optgroup label="Current commit"><option value="HEAD" data-related-refs="HEAD" selected>HEAD<\/option><\/optgroup>/);
+  assert.match(head, /<option value="abc1234" data-related-refs="abc1234,bbb2222,opn1111,ccc3333">abc1234 Unreleased work<\/option>/);
+  assert.doesNotMatch(head, /label="Tags"/);
+  assert.match(html, /vscode\.postMessage\(\{ type: 'setRange', base: base\.value, head: head\.value, version: version\.value \}\)/);
 });
 
-test("allows an intentionally empty base selection", () => {
+test("keeps a typed or unknown base ref selectable in the Since picker", () => {
   const html = buildReleaseControlHtml({
     modelSettings,
-    range: { base: "v1.0.0", head: "HEAD", version: "Unreleased" },
+    range: { base: "release/2026.05", head: "HEAD", version: "Unreleased" },
     busy: false,
     overview: {
       branches: [],
@@ -471,9 +509,11 @@ test("allows an intentionally empty base selection", () => {
       unpublishedCount: 0,
     },
   });
+  const base = html.match(/<select id="base"[\s\S]*?<\/select>/)?.[0] ?? "";
 
-  assert.match(html, /baseSelectionTouched === true/);
-  assert.match(html, /return selected\[selected\.length - 1\] \|\| currentValue \|\| '';/);
+  assert.match(base, /<optgroup label="Selected"><option value="release\/2026\.05" data-related-refs="release\/2026\.05" selected>release\/2026\.05<\/option><\/optgroup>/);
+  assert.match(base, /<option value="v1\.0\.0" data-related-refs="v1\.0\.0">v1\.0\.0<\/option>/);
+  assert.doesNotMatch(html, /baseSelectionTouched/);
   assert.doesNotMatch(html, /ensureSelection\(base/);
 });
 
@@ -574,39 +614,44 @@ test("renders releases as a dedicated sub-panel with notes, commits, and suggest
     },
   });
 
-  assert.match(html, /id="releases-panel"/);
-  assert.match(html, /<details class="section tree-section releases-panel" id="releases-panel" open>/);
-  assert.match(buildReleaseControlHtml({ modelSettings, range, busy: false }), /id="releases-panel"/);
-  assert.match(html, /data-release-state="unreleased"/);
-  assert.match(html, /2 draft commit\(s\) -> 1 changeset\(s\) -> 1 release note\(s\) \| 1 suggestion\(s\)/);
-  assert.match(html, /Release note/);
-  assert.match(html, /## Unreleased/);
-  assert.match(html, /Changesets/);
-  assert.match(html, /Improve API/);
-  assert.match(html, /2 commit\(s\) in changeset/);
-  assert.match(html, /Changeset commits <span>2<\/span>/);
+  assert.match(html, /<section class="releases-panel" id="releases-panel">/);
+  assert.doesNotMatch(buildReleaseControlHtml({ modelSettings, range, busy: false }), /id="releases-panel"/);
+  assert.match(html, /<details class="release-card" open data-release-state="unreleased">/);
+  assert.match(html, /<strong>Unreleased<\/strong>\s+<span class="badge">Draft<\/span>\s+<small>1 note from 2 commits<\/small>/);
+  assert.match(html, /data-action="copyText" data-copy-label="release notes"/);
+  assert.match(html, /<pre class="release-note" tabindex="0" data-scroll-key="release-note-unreleased">## Unreleased/);
+  assert.match(html, /<summary>Changes<span>1<\/span><\/summary>/);
+  assert.match(html, /A concise release note/);
+  assert.match(html, /<summary>Commits <span>2<\/span><\/summary>/);
   assert.match(html, /Grouped by PR #12\./);
-  assert.match(html, /abc123456789/);
-  assert.match(html, /def567890123/);
+  assert.match(html, /data-action="openCommit" data-sha="abc1234"/);
+  assert.match(html, /<code>abc1234<\/code>/);
+  assert.match(html, /<code>def5678<\/code>/);
   assert.match(html, /class="commit-message" title="Improve API review"/);
   assert.match(html, /feat\(api\): improve review flow/);
   assert.match(html, /Derived from diff against previous 000000000000; confidence 0\.88; mock-local/);
   assert.match(html, /data-action="useBase" data-ref="abc1234"/);
   assert.match(html, /data-action="useHead" data-ref="abc1234"/);
-  assert.match(html, /INTENT INFERENCE/);
-  assert.match(html, /Improve API review for release notes/);
-  assert.match(html, /Unreleased commits/);
-  assert.match(html, /data-action="useBase" data-ref="abc1234"/);
-  assert.match(html, /data-release-state="released"/);
-  assert.match(html, /v1\.0\.0/);
+  // Suggestions are reviewed on each change in the Release Notes view, not here.
+  assert.doesNotMatch(html, /Improve API review for release notes/);
+  assert.doesNotMatch(html, /data-action="applySuggestion"/);
+  assert.match(html, /<summary>Commits not in a release yet<span>1<\/span><\/summary>/);
+  assert.match(html, /<details class="release-card" data-release-state="released">/);
+  assert.match(html, /<strong>v1\.0\.0<\/strong>\s+<small>2 notes, 1 commit<\/small>/);
   assert.match(html, /Previous release note/);
   assert.match(html, /Shipped the previous release/);
   assert.match(html, /accepted \| model-suggestion/);
-  assert.match(html, /Commits in release/);
+  assert.match(html, /<summary>Commits in this release<span>1<\/span><\/summary>/);
   assert.match(html, /data-action="useBase" data-ref="def5678"/);
-  assert.match(html, /body\[data-filter="released"\] \.release-card\[data-release-state="unreleased"\]/);
-  assert.match(html, /body\[data-filter="unreleased"\] \.release-card\[data-release-state="released"\]/);
   assert.doesNotMatch(html, /Associated Releases/);
+});
+
+test("invites drafting from the Releases view when there is no draft", () => {
+  const html = buildReleaseReleasesHtml({});
+
+  assert.match(html, /No draft yet/);
+  assert.match(html, /<button class="primary" data-action="openControl">Open Release Notes<\/button>/);
+  assert.match(html, /vscode\.postMessage\(\{ type: 'openControl' \}\)/);
 });
 
 test("renders a first-class conventional commit generator for changeset commits", () => {
@@ -653,8 +698,11 @@ test("renders a first-class conventional commit generator for changeset commits"
     },
   });
 
-  assert.match(html, /data-action="inferConventionalCommit" data-sha="abc1234"/);
-  assert.match(html, /Infer commit/);
+  assert.match(html, /<button class="commit-ref" data-action="openCommit" data-sha="abc1234" title="Open this commit">/);
+  assert.match(html, /<details class="menu">\s+<summary title="More actions for this commit"/);
+  assert.match(html, /class="commit-generate model-action" data-action="inferConventionalCommit" data-sha="abc1234"[^>]*>Suggest a commit message<\/button>/);
+  assert.match(html, /<button data-action="useBase" data-ref="abc1234"/);
+  assert.match(html, /<button class="commit-head" data-action="useHead" data-ref="abc1234"/);
   assert.match(html, /data-action="inferAllConventionalCommits"/);
   assert.match(html, /refactor\(vscode\): revise suggestion strategy settings/);
   assert.match(html, /Updated suggestion batch-size defaults/);
@@ -709,7 +757,7 @@ test("renders conventional commit inference details and failures", () => {
   assert.match(html, /provider failed/);
 });
 
-test("explains selected sources versus draft items and rendered release notes", () => {
+test("summarises review progress and filters changes by status", () => {
   const html = buildReleaseControlHtml({
     modelSettings,
     range,
@@ -735,40 +783,76 @@ test("explains selected sources versus draft items and rendered release notes", 
     },
   });
 
-  assert.match(html, /class="meta-card" data-action="filterItems" data-filter="unreleased" title="Show the commits represented in the current draft"/);
-  assert.match(html, /<strong>4<\/strong><span>commits in draft<\/span>/);
-  assert.match(html, /title="Show changesets built by grouping those commits"/);
-  assert.match(html, /<strong>2<\/strong><span>changesets<\/span>/);
-  assert.match(html, /class="meta-card" data-action="filterItems" data-filter="visible"/);
-  assert.match(html, /<strong>1<\/strong><span>release notes<\/span>/);
-  assert.match(html, /data-filter="hidden" title="Show hidden draft items that can be unhidden"/);
-  assert.match(html, /<strong>1<\/strong><span>hidden<\/span>/);
-  assert.match(html, /CHANGESETS FROM DIFFS/);
-  assert.match(html, /4 commit\(s\) -> 2 changeset\(s\) -> 1 release note\(s\)/);
-  assert.match(html, /class="release-math"/);
+  const filters = html.match(/<div class="filters"[\s\S]*?<\/div>/)?.[0] ?? "";
+
+  assert.match(html, /<div class="ledger" role="group" aria-label="Review progress">/);
+  assert.match(html, /<button class="seg review" data-action="jumpToItem" data-item="visible"/);
+  assert.match(html, /<button class="seg hidden" data-action="jumpToItem" data-item="hidden"/);
+  assert.match(html, /<p class="ledger-text"><strong>0 of 1<\/strong> ready to publish\. 1 needs your review\. 1 left out\.<\/p>/);
+  assert.match(filters, /data-filter="all" aria-pressed="true">All<span class="count">2<\/span>/);
+  assert.match(filters, /data-filter="review" aria-pressed="false">Needs review<span class="count">1<\/span>/);
+  assert.match(filters, /data-filter="done" aria-pressed="false">Ready<span class="count">0<\/span>/);
+  assert.match(filters, /data-filter="hidden" aria-pressed="false">Left out<span class="count">1<\/span>/);
+  assert.match(html, /function applyFilter\(filter\)/);
+  assert.match(html, /id="filter-empty" hidden/);
+  assert.match(html, /<h3>Changed<span class="count">2<\/span><\/h3>/);
   assert.match(html, /data-action="clearWorkingState"/);
-  assert.match(html, /Clear working state/);
-  assert.match(html, /preserving published releases/);
-  assert.match(html, /selected sources/);
-  assert.match(html, /changesets/);
-  assert.match(html, /release notes/);
-  assert.match(html, /Commits are grouped into changesets by PR, conventional commit signal, and changed area/);
-  assert.match(html, /1 hidden item\(s\) are kept out of rendered release notes/);
-  assert.match(html, /id="source-selection-total">0<\/strong>/);
-  assert.match(html, /id="source-selection-auto">Selection updates as refs change\.<\/span>/);
-  assert.match(html, /selectedLabel = refs\.length === 1 \? '1 selected source' : refs\.length \+ ' selected sources'/);
-  assert.match(html, /autoLabel = autoRefs\.length \? ' \(' \+ autoRefs\.length \+ ' auto-selected\)' : ''/);
-  assert.match(html, /data-visibility="visible"/);
-  assert.match(html, /data-visibility="hidden"/);
-  assert.match(html, /body\[data-filter="visible"\] \.item\[data-visibility="hidden"\]/);
-  assert.match(html, /body\[data-filter="hidden"\] \.item\[data-visibility="visible"\]/);
-  assert.match(html, /Visible item/);
-  assert.match(html, /3 commit\(s\) in changeset/);
-  assert.match(html, /aaa111111111/);
-  assert.match(html, /Hidden item/);
-  assert.match(html, /item hidden/);
-  assert.match(html, /Hidden by saved review state; it will not render until unhidden/);
+  assert.match(html, /Published releases are kept/);
+  assert.doesNotMatch(html, /class="meta-card"/);
+  assert.doesNotMatch(html, /class="release-math"/);
+  assert.match(html, /<article class="item" data-item-id="visible" data-group="review" data-visibility="visible">/);
+  assert.match(html, /<article class="item left-out" data-item-id="hidden" data-group="hidden" data-visibility="hidden">/);
+  assert.match(html, /<span class="badge status needs-review"[^>]*>Needs review<\/span>/);
+  assert.match(html, /<span class="badge status hidden"[^>]*>Left out<\/span>/);
+  assert.match(html, /From: Visible item/);
+  assert.match(html, /<span>3 commits<\/span>/);
+  assert.match(html, /<code>aaa1111<\/code>/);
+  assert.match(html, /From: Hidden item/);
+  assert.match(html, /class="hidden-notice"/);
   assert.match(html, /data-action="unhide" data-item="hidden"/);
+  assert.match(html, /<button class="primary" data-action="accept" data-item="visible"/);
+  assert.match(html, /data-action="edit" data-item="visible"/);
+  assert.match(html, /data-action="hide" data-item="visible"/);
+  assert.doesNotMatch(html, /data-action="accept" data-item="hidden"/);
+});
+
+test("shows the write bar only when the draft has changes to write", () => {
+  const base = {
+    version: "v1.1.0",
+    generated_on: "2026-05-03",
+    base_ref: "v1.0.0",
+    head_ref: "HEAD",
+    targets: [],
+    rendered: {},
+  };
+  const withNotes = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.0.0", head: "HEAD", version: "v1.1.0" },
+    busy: false,
+    document: { ...base, item_count: 1, sections: [{ kind: "changed", title: "Changed", items: [draftItem({ id: "a", title: "A", status: "accepted" })] }] },
+  });
+  const allLeftOut = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.0.0", head: "HEAD", version: "v1.1.0" },
+    busy: false,
+    document: { ...base, item_count: 1, sections: [{ kind: "changed", title: "Changed", items: [draftItem({ id: "a", title: "A", status: "hidden", hidden: true })] }] },
+  });
+  const empty = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.0.0", head: "HEAD", version: "v1.1.0" },
+    busy: false,
+    document: { ...base, item_count: 0, sections: [] },
+  });
+
+  assert.match(withNotes, /<footer class="write-bar">/);
+  assert.match(withNotes, /Write <strong>v1\.1\.0<\/strong> \(1 note\)/);
+  assert.match(withNotes, /<button class="primary" data-action="applyChangelog"/);
+  assert.match(withNotes, /data-action="applyRelease"/);
+  assert.match(withNotes, /All 1 change reviewed/);
+  assert.doesNotMatch(allLeftOut, /<footer class="write-bar">/);
+  assert.doesNotMatch(empty, /<footer class="write-bar">/);
+  assert.match(empty, /<details class="range-panel" id="range-panel" open>/);
+  assert.match(empty, /No changes between v1\.0\.0 and HEAD/);
 });
 
 test("renders scanner errors in the view", () => {
@@ -837,11 +921,16 @@ test("renders suggestion actions and review variants", () => {
     },
   };
   const controlHtml = buildReleaseControlHtml(state);
-  const html = buildReleaseReleasesHtml(state);
+  const html = controlHtml;
+  const item = html.match(/<article class="item" data-item-id="ci_1"[\s\S]*?<\/article>/)?.[0] ?? "";
 
   assert.match(controlHtml, /data-action="suggestAll"/);
   assert.match(controlHtml, /data-action="suggest" data-item="ci_1"/);
-  assert.match(html, /INTENT INFERENCE/);
+  assert.match(item, /<div class="suggestion" data-suggestion-for="ci_1">/);
+  assert.match(item, /<strong>Suggested wording<\/strong>/);
+  assert.match(item, /<span class="use">Use this<\/span>/);
+  assert.match(html, /<div class="suggestion-run suggestions">/);
+  assert.doesNotMatch(buildReleaseReleasesHtml(state), /data-action="applySuggestion"/);
   assert.doesNotMatch(html, /confidence high/);
   assert.match(html, /Current/);
   assert.match(html, /Suggested/);
@@ -860,6 +949,7 @@ test("renders suggestion actions and review variants", () => {
   assert.match(html, /data-action="regenerateAll"/);
   assert.match(html, /data-action="feedbackPositive" data-item="ci_1"/);
   assert.match(html, /data-action="feedbackNegative" data-item="ci_1"/);
+  assert.match(item, /data-action="applySuggestion" data-item="ci_1" data-index="1"/);
 });
 
 test("renders Ollama timing diagnostics and queue warning for suggestions", () => {
@@ -927,7 +1017,7 @@ test("renders Ollama timing diagnostics and queue warning for suggestions", () =
     },
   };
 
-  const html = buildReleaseReleasesHtml(state);
+  const html = buildReleaseControlHtml(state);
 
   assert.match(html, /Ollama queue time detected with parallelism 2/);
   assert.match(html, /batched 2\/item \| saved 3 calls \| 1 batch call/);
@@ -993,8 +1083,11 @@ test("renders Ollama doctor health recommendations", () => {
     },
   });
 
-  assert.match(html, /Model health/);
-  assert.match(html, /Warm model/);
+  assert.match(html, /<details class="panel model-panel" open>/);
+  assert.match(html, /<details class="subpanel" open>/);
+  assert.match(html, /data-action="diagnoseOllama"/);
+  assert.match(html, /data-action="warmupOllama"/);
+  assert.match(html, /<strong>Ollama health<\/strong>/);
   assert.match(html, /warning \| queue \| warmed/);
   assert.match(html, /queue 700ms/);
   assert.match(html, /Runtime: gemma4:latest loaded \| ctx 8192 \| vram 4\.0GB \| 100% GPU \| expires in/);
@@ -1249,13 +1342,16 @@ test("renders semantic status badge colors and running spinner hooks", () => {
     ],
   });
 
-  assert.match(controlHtml, /<span class="badge ready">ready<\/span>/);
-  assert.match(controlHtml, /<span class="badge needs-review">needs-review<\/span>/);
+  assert.match(controlHtml, /<span class="badge status ready"[^>]*>Ready<\/span>/);
+  assert.match(controlHtml, /<span class="badge status needs-review"[^>]*>Needs review<\/span>/);
+  assert.match(controlHtml, /\.badge\.needs-review \{ --v-tone: var\(--v-review\); \}/);
   assert.match(activityHtml, /<span class="badge request-status failed"><span>failed<\/span><\/span>/);
-  assert.match(activityHtml, /\.request \.badge\.completed[\s\S]*var\(--vscode-charts-green/);
-  assert.match(activityHtml, /\.request \.badge\.running[\s\S]*var\(--vscode-charts-yellow/);
-  assert.match(activityHtml, /\.request \.badge\.failed[\s\S]*var\(--vscode-errorForeground/);
-  assert.match(activityHtml, /@keyframes verlato-spin/);
+  assert.match(activityHtml, /\.badge\.request-status\.completed \{ --v-tone: var\(--v-done\); \}/);
+  assert.match(activityHtml, /\.badge\.request-status\.running \{ --v-tone: var\(--v-info\); \}/);
+  assert.match(activityHtml, /\.badge\.request-status\.failed \{ --v-tone: var\(--v-danger\); \}/);
+  assert.match(activityHtml, /--v-done:/);
+  assert.match(activityHtml, /--v-danger:/);
+  assert.match(activityHtml, /@keyframes v-spin/);
 });
 
 test("renders coalesced stream chunk activity as live blocks", () => {
@@ -1308,53 +1404,194 @@ test("renders coalesced stream chunk activity as live blocks", () => {
   assert.match(html, /<pre class="stream-scroll" tabindex="0" data-scroll-key="request-44-stream-task-reasoning">/);
   assert.match(html, /let restoringScroll = false;/);
   assert.match(html, /if \(restoringScroll\) return;/);
-  assert.match(html, /\.request \.stream-payload pre \{/);
+  assert.match(html, /\.stream-payload pre, \.stream-scroll \{ max-height:/);
   assert.match(html, /Thinking through diff/);
   assert.match(html, /Adds model tracing/);
 });
 
 test("contributes focused Verlato views and optional walkthrough", () => {
   const views = manifest.contributes.views.verlato;
+  const settings = manifestSettings();
 
   assert.deepEqual(views.map((view) => view.id), [
+    "verlato.welcome",
     "verlato.control",
     "verlato.releases",
-    "verlato.activity",
     "verlato.sources",
+    "verlato.activity",
   ]);
-  assert.equal(views[0].contextualTitle, "Verlato Control");
-  assert.equal(views[1].contextualTitle, "Verlato Releases");
-  assert.equal(views[2].contextualTitle, "Verlato Activity");
-  assert.equal(views[3].contextualTitle, "Verlato Sources");
-  assert.equal(manifest.contributes.configuration.properties["verlato.notifications.successLevel"].default, "visible");
-  assert.deepEqual(manifest.contributes.configuration.properties["verlato.notifications.successLevel"].enum, [
+  assert.deepEqual(views.map((view) => view.name), ["Get Started", "Release Notes", "Releases", "Repository", "Activity Log"]);
+  assert.equal(views[0].when, "workspaceFolderCount == 0");
+  assert.ok(views.slice(1).every((view) => view.when === "workspaceFolderCount > 0"));
+  assert.equal(views[1].visibility, undefined);
+  assert.ok(views.slice(2).every((view) => view.visibility === "collapsed"));
+  assert.equal(views[1].contextualTitle, "Verlato Release Notes");
+  assert.equal(views[2].contextualTitle, "Verlato Releases");
+  assert.equal(views[3].contextualTitle, "Verlato Repository");
+  assert.equal(views[4].contextualTitle, "Verlato Activity Log");
+  assert.equal(manifest.contributes.viewsWelcome[0].view, "verlato.welcome");
+  assert.match(manifest.contributes.viewsWelcome[0].contents, /\[Open Folder\]\(command:vscode\.openFolder\)/);
+  assert.ok(Array.isArray(manifest.contributes.configuration));
+  assert.ok(manifest.contributes.configuration.every((section) => /^Verlato/.test(section.title)));
+  assert.equal(settings["verlato.notifications.successLevel"].default, "visible");
+  assert.deepEqual(settings["verlato.notifications.successLevel"].enum, [
     "visible",
     "quiet",
   ]);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionParallelism"].default, 2);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionParallelism"].maximum, 8);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionBatchSize"].default, 5);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionBatchSize"].maximum, 5);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionStrategy"].default, "auto");
-  assert.ok(manifest.contributes.configuration.properties["verlato.suggestionStrategy"].enum.includes("tool-retrieval"));
-  assert.equal(manifest.contributes.configuration.properties["verlato.commitIntentInference"].default, false);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionAutoWarmCache"].default, false);
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionInstantProvisional"], undefined);
-  assert.equal(manifest.contributes.configuration.properties["verlato.ollamaSuggestionModel"].default, "");
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionPromptProfile"].default, "conservative");
-  assert.equal(manifest.contributes.configuration.properties["verlato.suggestionAdaptiveRecommendations"].default, false);
+  assert.equal(settings["verlato.suggestionParallelism"].default, 2);
+  assert.equal(settings["verlato.suggestionParallelism"].maximum, 8);
+  assert.equal(settings["verlato.suggestionBatchSize"].default, 5);
+  assert.equal(settings["verlato.suggestionBatchSize"].maximum, 5);
+  assert.equal(settings["verlato.suggestionStrategy"].default, "auto");
+  assert.ok(settings["verlato.suggestionStrategy"].enum.includes("tool-retrieval"));
+  assert.equal(settings["verlato.commitIntentInference"].default, false);
+  assert.equal(settings["verlato.suggestionAutoWarmCache"].default, false);
+  assert.equal(settings["verlato.suggestionInstantProvisional"], undefined);
+  assert.equal(settings["verlato.ollamaSuggestionModel"].default, "");
+  assert.equal(settings["verlato.suggestionPromptProfile"].default, "conservative");
+  assert.equal(settings["verlato.suggestionAdaptiveRecommendations"].default, false);
   assert.equal(manifest.contributes.walkthroughs[0].title, "Get started with Verlato");
-  assert.match(manifest.contributes.walkthroughs[0].description, /Optional shortcuts/);
+  assert.match(manifest.contributes.walkthroughs[0].description, /Draft, review and publish/);
   assert.deepEqual(
     manifest.contributes.walkthroughs[0].steps.map((step) => step.completionEvents[0]),
     [
       "onView:verlato.control",
-      "onCommand:verlato.changeModel",
       "onCommand:verlato.scanRepository",
       "onCommand:verlato.previewReleaseNotes",
+      "onCommand:verlato.applyToChangelog",
+      "onCommand:verlato.changeModel",
     ],
   );
+  for (const step of manifest.contributes.walkthroughs[0].steps) {
+    assert.ok(fs.existsSync(path.join(__dirname, "..", step.media.markdown)), step.media.markdown);
+  }
 });
+
+test("contributes named commands with a title bar and working menus", () => {
+  const commands = new Map(manifest.contributes.commands.map((command) => [command.command, command]));
+  const title = manifest.contributes.menus["view/title"];
+  const navigation = title.filter((entry) => entry.group.startsWith("navigation")).map((entry) => entry.command);
+
+  assert.ok([...commands.values()].every((command) => command.category === "Verlato" && !command.title.startsWith("Verlato:")));
+  assert.equal(commands.get("verlato.scanRepository").title, "Draft Release Notes");
+  assert.deepEqual(navigation, ["verlato.scanRepository", "verlato.previewReleaseNotes", "verlato.refreshRepository"]);
+  assert.ok(navigation.every((command) => /^\$\(.+\)$/.test(commands.get(command).icon)));
+  assert.ok(title.every((entry) => commands.has(entry.command)));
+  // Item menus target the Repository tree, never a webview view (where they could not appear).
+  assert.ok(manifest.contributes.menus["view/item/context"].every((entry) => /view == verlato\.sources/.test(entry.when)));
+  assert.deepEqual(
+    manifest.contributes.menus.commandPalette.filter((entry) => entry.when === "false").map((entry) => entry.command).sort(),
+    ["verlato.openCommit", "verlato.useAsBase", "verlato.useAsHead"],
+  );
+});
+
+test("explains problems in plain language with a next step", () => {
+  const ollama = explainProblem(
+    "ollama request failed: error sending request for url (http://127.0.0.1:11434/api/chat): tcp connect error: Connection refused (os error 111)",
+    { ...modelSettings, provider: "ollama" },
+  );
+  const notGit = explainProblem("fatal: not a git repository (or any of the parent directories): .git", modelSettings);
+  const unknown = explainProblem("something odd happened", modelSettings);
+  const html = buildReleaseControlHtml({ modelSettings, range, busy: false, errorMessage: "fatal: not a git repository" });
+
+  assert.match(ollama.title, /Ollama/);
+  assert.match(ollama.detail, /127\.0\.0\.1:11434/);
+  assert.match(ollama.actions, /data-action="changeModel"/);
+  assert.match(ollama.actions, /data-action="diagnoseOllama"/);
+  assert.match(notGit.title, /not a git repository/);
+  assert.match(notGit.actions, /data-command="git\.init"/);
+  assert.match(unknown.actions, /data-command="verlato\.openActivity"/);
+  assert.match(html, /<div class="notice error" role="alert">/);
+  assert.match(html, /<details><summary>Error text<\/summary><pre>fatal: not a git repository<\/pre><\/details>/);
+  assert.match(html, /data-command="git\.init"/);
+});
+
+test("suggests the next version from the largest SemVer impact", () => {
+  const doc = (...semvers) => ({
+    sections: [{ title: "Changed", items: semvers.map((semver, index) => draftItem({ id: `i${index}`, title: "t", semver })) }],
+  });
+
+  assert.equal(suggestNextVersion("v1.2.3", doc("patch", "minor")).version, "v1.3.0");
+  assert.equal(suggestNextVersion("1.2.3", doc("patch")).version, "1.2.4");
+  assert.equal(suggestNextVersion("v1.2.3", doc("minor", "major")).version, "v2.0.0");
+  assert.equal(suggestNextVersion("main", doc("minor")), undefined);
+  assert.equal(suggestNextVersion("v1.2.3", doc()), undefined);
+  assert.equal(suggestNextVersion("v1.2.3", { sections: [{ title: "c", items: [draftItem({ id: "h", title: "t", semver: "major", hidden: true })] }] }), undefined);
+
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.2.3", head: "HEAD", version: "Unreleased" },
+    busy: false,
+    document: { version: "Unreleased", base_ref: "v1.2.3", head_ref: "HEAD", item_count: 1, rendered: {}, ...doc("minor") },
+  });
+  const named = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.2.3", head: "HEAD", version: "v9.9.9" },
+    busy: false,
+    document: { version: "v9.9.9", base_ref: "v1.2.3", head_ref: "HEAD", item_count: 1, rendered: {}, ...doc("minor") },
+  });
+
+  assert.match(html, /data-action="useVersion" data-version="v1\.3\.0">v1\.3\.0<\/button>/);
+  assert.doesNotMatch(named, /data-action="useVersion"/);
+});
+
+test("surfaces review flags on the change itself", () => {
+  const risky = draftItem({
+    id: "risky",
+    title: "wip",
+    commit_signals: ["semantic:api-break-candidate"],
+    semantic: {
+      engine: "intentumdiff",
+      engine_version: "1.0.0",
+      verdict: "behavioral",
+      complete: true,
+      files_reviewed: 1,
+      files_unreviewed: 2,
+      group_counts: {},
+      languages: ["python"],
+      style_only_files: [],
+      guardrails: [],
+    },
+  });
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    document: { version: "Unreleased", base_ref: "v1.0.0", head_ref: "HEAD", item_count: 1, rendered: {}, sections: [{ title: "Changed", items: [risky] }] },
+  });
+  const beforeDetails = html.slice(html.indexOf('data-item-id="risky"'), html.indexOf('<details class="semantic-evidence'));
+
+  assert.equal(semanticFlags(risky).length, 2);
+  assert.match(semanticFlags(risky)[0], /breaking change/i);
+  assert.match(semanticFlags(risky)[1], /2 files/);
+  assert.deepEqual(semanticFlags(draftItem({ id: "calm", title: "calm" })), []);
+  assert.match(beforeDetails, /<div class="flag"><svg class="verlato-icon warning"[\s\S]*breaking change/i);
+});
+
+test("renders backticked names in a note as code and keeps the raw text for editing", () => {
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    document: {
+      version: "Unreleased",
+      base_ref: "v1.0.0",
+      head_ref: "HEAD",
+      item_count: 1,
+      rendered: {},
+      sections: [{ title: "Changed", items: [draftItem({ id: "ci_1", title: "t", summary: "Renamed `open_tasks` to <pending>." })] }],
+    },
+  });
+
+  assert.match(html, /<p class="summary" data-text="Renamed `open_tasks` to &lt;pending&gt;\.">Renamed <code>open_tasks<\/code> to &lt;pending&gt;\.<\/p>/);
+  assert.match(html, /summary\.dataset\.text \|\| summary\.textContent/);
+  assert.match(html, /vscode\.postMessage\(\{ type: 'editSummary', itemId, text \}\)/);
+});
+
+function manifestSettings() {
+  const sections = [].concat(manifest.contributes.configuration);
+  return Object.assign({}, ...sections.map((section) => section.properties));
+}
 
 function draftItem(overrides) {
   return {
@@ -1379,3 +1616,22 @@ function draftItem(overrides) {
     ...overrides,
   };
 }
+
+test("uses Verlato's own palette by default and the editor theme on request", () => {
+  const base = { modelSettings, range, busy: false };
+  const brand = buildReleaseControlHtml(base);
+  const editor = buildReleaseControlHtml({ ...base, appearance: "editor" });
+
+  assert.match(brand, /<body[^>]* data-theme="verlato"/);
+  assert.match(editor, /<body[^>]* data-theme="editor"/);
+  assert.match(buildReleaseControlHtml({ ...base, appearance: "nonsense" }), /<body[^>]* data-theme="verlato"/);
+  assert.match(buildReleaseActivityHtml({ requests: [] }), /<body data-theme="verlato">/);
+  assert.match(buildReleaseReleasesHtml({ appearance: "editor" }), /<body data-theme="editor">/);
+  // The brand palette is the original one.
+  assert.match(brand, /body\[data-theme="verlato"\] \{[\s\S]*--verlato-bg: #020912;[\s\S]*--verlato-green: #22c55e;[\s\S]*--verlato-blue: #3b82f6;/);
+  const appearance = manifest.contributes.configuration
+    .map((section) => section.properties["verlato.appearance"])
+    .find(Boolean);
+  assert.equal(appearance.default, "verlato");
+  assert.deepEqual(appearance.enum, ["verlato", "editor"]);
+});

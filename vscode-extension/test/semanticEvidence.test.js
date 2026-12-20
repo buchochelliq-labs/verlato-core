@@ -64,7 +64,7 @@ function item(overrides = {}) {
 test("renders IntentumDiff semantic evidence with counts and symbol changes", () => {
   const html = renderSemanticEvidence(item());
   assert.match(html, /class="semantic-evidence"/);
-  assert.match(html, /Semantic review <span>behavioral \| 2 file\(s\) \| python, typescript<\/span>/);
+  assert.match(html, /<summary>What changed <span>behavioral, 2 files, python, typescript<\/span><\/summary>/);
   assert.match(html, /meaningful 4/);
   assert.match(html, /moved 1/);
   assert.match(html, /<span>Added<\/span><code title="fresh">fresh<\/code>/);
@@ -127,7 +127,7 @@ test("maps diff engine settings to the Verlato CLI environment", () => {
 });
 
 test("contributes IntentumDiff engine settings and status command", () => {
-  const properties = manifest.contributes.configuration.properties;
+  const properties = Object.assign({}, ...[].concat(manifest.contributes.configuration).map((section) => section.properties));
   assert.equal(properties["verlato.diffEngine"].default, "intentumdiff");
   assert.deepEqual(properties["verlato.diffEngine"].enum, ["intentumdiff", "git"]);
   assert.equal(properties["verlato.semanticParallelism"].default, 0);

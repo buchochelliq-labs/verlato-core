@@ -116,16 +116,7 @@ function makeClient(overrides = {}) {
       return { dispose() {} };
     },
     getDraft() {
-      return Promise.resolve({
-        version: "Unreleased",
-        generated_on: "2026-05-03",
-        base_ref: "v1.0.0",
-        head_ref: "HEAD",
-        targets: [],
-        sections: [],
-        rendered: {},
-        item_count: 1,
-      });
+      return Promise.resolve(draftDocument(1));
     },
     getRepositoryOverview() {
       return Promise.resolve({
@@ -242,6 +233,31 @@ function suggestionPreview(text, itemId = "ci_1") {
   };
 }
 
+function draftItem(id) {
+  return {
+    id,
+    title: "Improve API",
+    summary: "Old API summary",
+    kind: "changed",
+    area: "backend",
+    audience: "external",
+    semver: "patch",
+    confidence: 0.82,
+    pr_number: null,
+    commit_shas: [],
+    base_ref: "v1.0.0",
+    head_ref: "HEAD",
+    files: [],
+    commit_signals: [],
+    status: "needs-review",
+    reviewed_by: null,
+    reviewed_at: null,
+    edited_summary: null,
+    hidden: false,
+  };
+}
+
+// A draft with items ci_1..ci_N, so suggestions have a change to attach to.
 function draftDocument(itemCount = 1) {
   return {
     version: "Unreleased",
@@ -249,7 +265,11 @@ function draftDocument(itemCount = 1) {
     base_ref: "v1.0.0",
     head_ref: "HEAD",
     targets: [],
-    sections: [],
+    sections: [{
+      kind: "changed",
+      title: "Changed",
+      items: Array.from({ length: itemCount }, (_unused, index) => draftItem(`ci_${index + 1}`)),
+    }],
     rendered: {},
     item_count: itemCount,
   };
@@ -274,7 +294,7 @@ function makeProvider(ReleaseControlViewProvider, client) {
       htmlSnapshots.push(value);
     },
   });
-  const provider = new ReleaseControlViewProvider({}, client, { show() {} });
+  const provider = new ReleaseControlViewProvider({}, client, { show() {}, update() {} });
   provider.view = { webview };
   return { provider, htmlSnapshots };
 }
@@ -316,10 +336,12 @@ test("success notifications do not keep the control view busy", async () => {
 
   try {
     const html = htmlSnapshots.at(-1);
-    assert.match(html, /Loaded 1 draft item\(s\) from v1\.0\.0\.\.HEAD/);
-    assert.match(html, />Generate release notes<\/button>/);
-    assert.doesNotMatch(html, /Running Verlato/);
-    assert.doesNotMatch(html, /class="stop" data-action="cancel"/);
+    assert.match(html, /<div class="notice" role="status">/);
+    assert.match(html, /Drafted 1 change from v1\.0\.0 to HEAD/);
+    assert.match(html, /<button class="primary wide" data-action="scan">Draft again<\/button>/);
+    assert.match(html, /data-item-id="ci_1"/);
+    assert.doesNotMatch(html, /class="progress-strip/);
+    assert.doesNotMatch(html, /data-action="scan" disabled/);
   } finally {
     resolveNotification(undefined);
     await scanPromise;
@@ -511,7 +533,7 @@ test("inferring all conventional commits dedupes draft shas and keeps partial fa
   assert.match(htmlSnapshots.at(-1), /feat\(test\): infer aaa/);
   assert.match(htmlSnapshots.at(-1), /feat\(test\): infer ccc/);
   assert.match(htmlSnapshots.at(-1), /provider failed/);
-  assert.match(htmlSnapshots.at(-1), /Inferred 2 conventional commit\(s\); 1 failed/);
+  assert.match(htmlSnapshots.at(-1), /Suggested 2 commit messages; 1 failed/);
 });
 
 test("suggestion feedback includes model source metadata", async () => {
@@ -558,6 +580,7 @@ test("error notifications do not keep the control view busy", async () => {
     },
   });
   const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+  provider.document = draftDocument(1);
 
   const suggestPromise = provider.handleMessage({ type: "suggestAll" });
   await waitFor(() => notificationCalls === 1);
@@ -565,9 +588,10 @@ test("error notifications do not keep the control view busy", async () => {
   try {
     const html = htmlSnapshots.at(-1);
     assert.match(html, /model down/);
-    assert.match(html, />Generate release notes<\/button>/);
-    assert.doesNotMatch(html, /Running Verlato/);
-    assert.doesNotMatch(html, /class="stop" data-action="cancel"/);
+    assert.match(html, /<div class="notice error" role="alert">/);
+    assert.match(html, /<button class="primary wide" data-action="scan">Draft again<\/button>/);
+    assert.doesNotMatch(html, /class="progress-strip/);
+    assert.doesNotMatch(html, /data-action="scan" disabled/);
   } finally {
     resolveNotification(undefined);
     await suggestPromise;
@@ -601,7 +625,7 @@ test("draft load schedules quiet Ollama suggestion cache warming", async () => {
   await waitFor(() => warmRequests.length === 1);
 
   assert.deepEqual(warmRequests[0], { base: "v1.0.0", head: "HEAD", version: "Unreleased" });
-  assert.match(htmlSnapshots.at(-1), /Suggestion cache warmed for 1 item\(s\)/);
+  assert.match(htmlSnapshots.at(-1), /Suggestions are prepared for 1 change\./);
   assert.doesNotMatch(htmlSnapshots.at(-1), /Warmed suggestion/);
 });
 
@@ -694,10 +718,11 @@ test("failed background cache warm does not clear visible suggestions or show an
   provider.suggestions = suggestionPreview("Existing visible suggestion");
   provider.refresh(draftDocument(1), undefined, client.getModelSettings());
 
-  await waitFor(() => /did not complete/.test(htmlSnapshots.at(-1) ?? ""));
+  await waitFor(() => /Preparing suggestions did not finish/.test(htmlSnapshots.at(-1) ?? ""));
 
   assert.match(htmlSnapshots.at(-1), /Existing visible suggestion/);
   assert.doesNotMatch(htmlSnapshots.at(-1), /ollama busy/);
+  assert.doesNotMatch(htmlSnapshots.at(-1), /class="notice error"/);
 });
 
 test("control view renders partial suggestions while the request is running", async () => {
@@ -712,6 +737,7 @@ test("control view renders partial suggestions while the request is running", as
     },
   });
   const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+  provider.document = draftDocument(1);
 
   const suggestPromise = provider.handleMessage({ type: "suggestAll" });
   await waitFor(() => /First streamed suggestion/.test(htmlSnapshots.at(-1) ?? ""));
@@ -743,7 +769,7 @@ test("control view clears the persistent suggestion cache", async () => {
     window: {
       ...makeVscodeMock().window,
       showWarningMessage() {
-        return Promise.resolve("Clear Suggestion Cache");
+        return Promise.resolve("Clear");
       },
     },
   });
@@ -760,7 +786,7 @@ test("control view clears the persistent suggestion cache", async () => {
   await provider.handleMessage({ type: "clearSuggestionCache" });
 
   assert.equal(clearCalls, 1);
-  assert.match(htmlSnapshots.at(-1), /Cleared 3 cached suggestion entries/);
+  assert.match(htmlSnapshots.at(-1), /Cleared 3 saved suggestions\./);
 });
 
 test("control view runs and renders Ollama doctor diagnostics", async () => {
@@ -846,7 +872,7 @@ test("control view runs and renders Ollama warmup", async () => {
 
   assert.equal(warmupCalls, 1);
   const html = htmlSnapshots.at(-1);
-  assert.match(html, /Ollama warmup completed/);
+  assert.match(html, /The model is loaded and ready\./);
   assert.match(html, /ok \| healthy \| warmed/);
   assert.match(html, /absorbed 180ms/);
 });
@@ -874,6 +900,7 @@ test("control view keeps partial suggestions visible when a later item fails", a
     },
   });
   const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+  provider.document = draftDocument(2);
 
   const suggestPromise = provider.handleMessage({ type: "suggestAll" });
   await waitFor(() => notificationCalls === 1);
@@ -886,4 +913,107 @@ test("control view keeps partial suggestions visible when a later item fails", a
     resolveNotification(undefined);
     await suggestPromise;
   }
+});
+
+test("a visible view shows results in place instead of raising notifications", async () => {
+  let infoCalls = 0;
+  let errorCalls = 0;
+  const vscodeMock = makeVscodeMock({
+    window: {
+      ...makeVscodeMock().window,
+      showInformationMessage() {
+        infoCalls += 1;
+        return Promise.resolve(undefined);
+      },
+      showErrorMessage() {
+        errorCalls += 1;
+        return Promise.resolve(undefined);
+      },
+    },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(vscodeMock);
+  const client = makeClient({
+    previewDraftSuggestions() {
+      return Promise.reject(new Error("model down"));
+    },
+  });
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+  provider.view.visible = true;
+
+  await provider.handleMessage({ type: "scan" });
+  assert.match(htmlSnapshots.at(-1), /Drafted 1 change from v1\.0\.0 to HEAD/);
+
+  await provider.handleMessage({ type: "suggestAll" });
+  assert.match(htmlSnapshots.at(-1), /model down/);
+
+  assert.equal(infoCalls, 0);
+  assert.equal(errorCalls, 0);
+});
+
+test("editing a change's wording saves the summary and can be undone", async () => {
+  const updates = [];
+  const client = makeClient({
+    reviewDraftItem(_range, itemId, update) {
+      updates.push({ itemId, update });
+      return Promise.resolve({});
+    },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(makeVscodeMock());
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+
+  await provider.handleMessage({ type: "editSummary", itemId: "ci_1", text: "Clearer wording" });
+  await provider.handleMessage({ type: "resetSummary", itemId: "ci_1" });
+
+  assert.deepEqual(updates, [
+    { itemId: "ci_1", update: { summary: "Clearer wording" } },
+    { itemId: "ci_1", update: { summary: "" } },
+  ]);
+  assert.match(htmlSnapshots.at(-1), /Went back to the generated wording/);
+});
+
+test("the webview may only run commands on the allow list", async () => {
+  const executed = [];
+  const vscodeMock = makeVscodeMock({
+    commands: {
+      executeCommand(...args) {
+        executed.push(args);
+        return Promise.resolve(undefined);
+      },
+    },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(vscodeMock);
+  const { provider } = makeProvider(ReleaseControlViewProvider, makeClient());
+
+  await provider.handleMessage({ type: "runCommand", command: "workbench.action.terminal.sendSequence" });
+  await provider.handleMessage({ type: "runCommand", command: "verlato.openActivity" });
+  await provider.handleMessage({ type: "runCommand", command: "verlato.openSettings", query: "verlato.modelPrivacy" });
+
+  assert.deepEqual(executed, [
+    ["verlato.openActivity"],
+    ["workbench.action.openSettings", "verlato.modelPrivacy"],
+  ]);
+});
+
+test("dismissing a notice clears the status and error text", async () => {
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(makeVscodeMock());
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, makeClient());
+
+  await provider.handleMessage({ type: "scan" });
+  assert.match(htmlSnapshots.at(-1), /class="notice"/);
+  await provider.handleMessage({ type: "dismissNotice" });
+
+  assert.doesNotMatch(htmlSnapshots.at(-1), /class="notice"/);
+});
+
+test("the review summary counts changes that still need review", async () => {
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(makeVscodeMock());
+  const { provider } = makeProvider(ReleaseControlViewProvider, makeClient());
+
+  assert.equal(provider.getReviewSummary(), undefined);
+  const document = draftDocument(3);
+  document.sections[0].items[1].status = "accepted";
+  document.sections[0].items[2].hidden = true;
+  provider.refresh(document);
+
+  assert.deepEqual(provider.getReviewSummary(), { needsReview: 1, publishable: 2 });
 });

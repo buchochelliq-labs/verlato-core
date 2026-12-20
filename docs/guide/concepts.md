@@ -12,7 +12,7 @@ one of three ways:
 | `--from-latest-tag` | the latest tag reachable from `--head` |
 | `--from-latest-published` | the most recent version recorded with `verlato state mark-published` (it must also be a git ref, so record tag names) |
 
-Give exactly one. The VS Code extension's Control view has the same base and head pickers.
+Give exactly one. The VS Code extension's Release Notes view has the same pickers, called *Since* and *Up to*.
 
 ## From commits to release notes
 

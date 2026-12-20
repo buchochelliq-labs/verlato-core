@@ -24,7 +24,7 @@ allow it.
 > [model of your choice](https://buchochelliq-labs.github.io/verlato-core/guide/models/),
 > local by default.
 
-![The Verlato Control view in VS Code, showing changesets with their semantic review](docs/assets/screenshots/vscode-control.png)
+![The Verlato Release Notes view in VS Code, showing changes with their review status](docs/assets/screenshots/vscode-control.png)
 
 ## Install
 

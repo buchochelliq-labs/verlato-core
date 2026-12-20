@@ -23,8 +23,8 @@ scripts/screenshots/capture.sh
    runs the real `verlato` executable against the demo repository, and the real view
    renderers (`buildReleaseControlHtml`, `buildReleaseReleasesHtml`,
    `buildReleaseActivityHtml`, `PreviewPanel`, `ReleaseSourcesProvider`) produce the HTML.
-   Playwright captures it with VS Code's Dark Modern theme variables (`theme.js`) at twice
-   the resolution;
+   Playwright captures it with VS Code's Dark Modern theme variables (`theme.js`, which also
+   has Light Modern for the light capture) at twice the resolution;
 4. runs `scripts/screenshots/cli.js`, which runs `verlato --help`, `verlato doctor engine` and
    `verlato draft preview` in the demo repository and captures their output in a terminal
    frame;
@@ -38,10 +38,13 @@ reproducible. Look at every image before committing it.
 
 | File | Shows |
 |---|---|
-| `vscode-control.png` | the Control view |
-| `vscode-semantic-review.png` | one changeset with its semantic review expanded |
+| `vscode-welcome.png` | the Release Notes view before the first draft |
+| `vscode-control.png` | the Release Notes view with a draft |
+| `vscode-control-light.png` | the same with `verlato.appearance` set to `editor`, in a light theme |
+| `vscode-suggestions.png` | one change with a suggested wording |
+| `vscode-semantic-review.png` | one change with *What changed* and *Commits* expanded |
 | `vscode-releases.png` | the Releases view |
-| `vscode-activity.png` | the Activity view with a suggestion run expanded |
+| `vscode-activity.png` | the Activity Log view with a suggestion run expanded |
 | `vscode-preview.png` | the preview panel |
-| `vscode-sources.png` | the Sources view |
+| `vscode-sources.png` | the Repository view |
 | `cli-help.png`, `cli-doctor-engine.png`, `cli-draft-preview.png` | terminal sessions |

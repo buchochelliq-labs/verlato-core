@@ -14,8 +14,18 @@ import type {
   RepositoryPullRequest,
   SemanticEvidence,
 } from "../client/types";
+import { controlScript } from "./controlScript";
+import { viewStyles } from "./viewStyles";
+
+/** "verlato": Verlato's own palette (the default). "editor": follow the VS Code colour theme. */
+export type ViewAppearance = "verlato" | "editor";
+
+function themeAttribute(appearance: ViewAppearance | string | undefined): string {
+  return ` data-theme="${appearance === "editor" ? "editor" : "verlato"}"`;
+}
 
 export interface ReleaseControlRenderState {
+  appearance?: ViewAppearance | string;
   document?: DraftDocument;
   overview?: RepositoryOverview;
   modelSettings: ModelSettings;
@@ -29,13 +39,17 @@ export interface ReleaseControlRenderState {
   requests?: CommandRequestSnapshot[];
   statusMessage?: string;
   errorMessage?: string;
+  /** The file the notes were last written to, offered as "Open file" in the status notice. */
+  lastAppliedPath?: string;
 }
 
 export interface ReleaseActivityRenderState {
+  appearance?: ViewAppearance | string;
   requests: CommandRequestSnapshot[];
 }
 
 export interface ReleaseReleasesRenderState {
+  appearance?: ViewAppearance | string;
   document?: DraftDocument;
   overview?: RepositoryOverview;
   suggestions?: DraftSuggestionPreview;
@@ -57,314 +71,82 @@ interface ActiveOperationProgress {
   isModelWork: boolean;
 }
 
+/** How a draft item's review status is shown to people. */
+export const STATUS_LABELS: Record<string, string> = {
+  "needs-review": "Needs review",
+  ready: "Ready",
+  accepted: "Approved",
+  edited: "Edited",
+  hidden: "Left out",
+};
+
+const TONE_LABELS: [string, string][] = [
+  ["release-note", "Release note"],
+  ["concise", "Concise"],
+  ["technical", "Technical"],
+  ["customer-facing", "Customer-facing"],
+];
+
+const PRIVACY_LABELS: Record<string, string> = {
+  "metadata-only": "Models see a summary of each change, never your code",
+  "local-summary-then-ai": "Local models may read patches; remote models see summaries",
+  "trusted-provider-patch": "Approved providers may receive raw patches",
+};
+
+type ItemGroup = "review" | "done" | "hidden";
+
+function itemGroup(item: DraftItem): ItemGroup {
+  if (item.hidden || item.status === "hidden") {
+    return "hidden";
+  }
+  return item.status === "needs-review" ? "review" : "done";
+}
+
+/** Escape text for HTML and show `backticked` names as code, the way the changelog will. */
+function renderProse(value: string): string {
+  return escapeHtml(value).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 export function buildReleaseControlHtml(state: ReleaseControlRenderState, assets: ReleaseControlAssets = {}): string {
   const nonce = String(Date.now());
-  const sections = state.document?.sections ?? [];
-  const itemCount = state.document?.item_count ?? 0;
-  const visibleItemCount = countVisibleItems(state.document);
-  const hiddenItemCount = countHiddenItems(state.document);
-  const draftCommitCount = countDraftCommits(state.document);
-  const hasRunningRequest = (state.requests ?? []).some((request) => request.status === "running");
   const progress = activeOperationProgress(state);
   const modelBusy = Boolean(progress?.isModelWork);
-  const commitsBySha = commitLookup(state.overview);
   const webviewElementsScript = assets.webviewElementsScriptUri
     ? `<script type="module" nonce="${nonce}" src="${escapeHtml(assets.webviewElementsScriptUri)}"></script>`
     : "";
+  const loading = state.busy && !state.overview && !state.document;
+  const screen = loading ? "loading" : state.document ? "draft" : "welcome";
+  const visibleCount = countVisibleItems(state.document);
+  const footer = screen === "draft" && visibleCount > 0 ? renderWriteBar(state) : "";
+  const body = screen === "loading"
+    ? renderLoading()
+    : screen === "draft"
+      ? renderDraftScreen(state, modelBusy)
+      : renderWelcome(state);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${webviewElementsScript}
-  <style>${styles()}</style>
+  <style>${viewStyles()}</style>
 </head>
-<body${modelBusy ? ` data-model-busy="true"` : ""}>
+<body${themeAttribute(state.appearance)} data-screen="${screen}"${modelBusy ? ` data-model-busy="true"` : ""}${footer ? ` data-has-footer="true"` : ""}>
   <main>
-    <div class="toolbar">
-      <span class="title">${renderBrandMark()}<span>VERLATO</span><small>DIFF-FIRST RELEASE NOTES</small></span>
-      <button class="icon" data-action="suggestAll" title="Infer intent for visible diffs" aria-label="Infer intent for visible diffs">${renderIcon("intent")}</button>
-      <button class="icon" data-action="preview" title="Preview release notes" aria-label="Preview release notes">${renderIcon("document")}</button>
-      <button class="icon" data-action="refresh" title="Analyze repository" aria-label="Analyze repository">${renderIcon("refresh")}</button>
-      ${hasRunningRequest ? `<button class="stop" data-action="cancel" title="Stop current request">Stop</button>` : ""}
-      ${renderModelBadge(state.modelSettings)}
-    </div>
-
-    ${renderProcessRail(progress)}
     ${renderProgressStrip(progress)}
     ${renderNotice(state)}
-    <div class="layout">
-      <aside class="operations">
-        ${renderDraftPanel(state)}
-        <section class="meta" aria-label="Release item filters">
-          <button class="meta-card" data-action="filterItems" data-filter="unreleased" title="Show the commits represented in the current draft">
-            <strong>${draftCommitCount}</strong><span>commits in draft</span>
-          </button>
-          <button class="meta-card" data-action="filterItems" data-filter="unreleased" title="Show changesets built by grouping those commits">
-            <strong>${itemCount}</strong><span>changesets</span>
-          </button>
-          <button class="meta-card" data-action="filterItems" data-filter="visible" title="Show changesets that will render as release notes">
-            <strong>${visibleItemCount}</strong><span>release notes</span>
-          </button>
-          <button class="meta-card" data-action="filterItems" data-filter="hidden" title="Show hidden draft items that can be unhidden">
-            <strong>${hiddenItemCount}</strong><span>hidden</span>
-          </button>
-        </section>
-        <section class="section changes-panel" id="changes-panel">
-          <div class="section-title">${renderIcon("diff")}<span>CHANGESETS FROM DIFFS</span><small>${draftCommitCount} commit(s) -> ${itemCount} changeset(s) -> ${visibleItemCount} release note(s)</small><button class="inline-action model-action" data-action="inferAllConventionalCommits"${modelBusy || draftCommitCount < 1 ? " disabled" : ""}>Infer all commits</button></div>
-          ${sections.length ? sections.map((section) => renderSection(section, modelBusy, commitsBySha, state.conventionalCommits, state.conventionalCommitErrors)).join("") : renderEmptyState("diff", "No changes to analyze", "Nothing to report.")}
-        </section>
-        <details class="section tree-section sources-panel" id="sources-panel">
-          <summary class="section-title">${renderIcon("branch")}<span>CONVENTIONAL COMMITS</span><small>Base refs</small></summary>
-          <button class="inline-action panel-action" data-action="openSources">Open View</button>
-          <div class="selection-summary" id="base-selection-summary">
-            <strong>Base selection</strong>
-            <span id="base-selection-count">0 selected</span>
-          </div>
-          <div class="selection-list" id="base-selection-list"></div>
-          ${renderSources(state.overview)}
-        </details>
-        ${renderModelPanel(state)}
-        ${renderReleasesPanel(state, modelBusy)}
-      </aside>
-    </div>
+    ${body}
+    ${screen === "loading" ? "" : renderWordingPanel(state)}
   </main>
+  ${footer}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     ${scrollStateScript()}
-    const base = document.getElementById('base');
-    const head = document.getElementById('head');
-    const version = document.getElementById('version');
-    function optionValue(option) {
-      return option.value || option.getAttribute('value') || option.textContent.trim();
-    }
-    function selectedValues(control) {
-      if (Array.isArray(control.value)) return control.value.filter(Boolean);
-      if (control.selectedOptions) return Array.from(control.selectedOptions).map((option) => option.value).filter(Boolean);
-      const selectedCustomOptions = Array.from(control.querySelectorAll('vscode-option[selected]')).map(optionValue).filter(Boolean);
-      if (selectedCustomOptions.length) return selectedCustomOptions;
-      return control.value ? [control.value] : [];
-    }
-    function setSelectedValues(control, values) {
-      const refs = values.filter(Boolean);
-      const options = Array.from(control.querySelectorAll('option, vscode-option'));
-      options.forEach((option) => {
-        const selected = refs.includes(optionValue(option));
-        option.selected = selected;
-        option.toggleAttribute('selected', selected);
-      });
-      if (control.tagName === 'VSCODE-MULTI-SELECT') control.value = refs;
-      else if (control.tagName === 'VSCODE-SINGLE-SELECT') control.value = refs[refs.length - 1] || '';
-      else if (control.multiple) {
-        Array.from(control.options).forEach((option) => { option.selected = refs.includes(option.value); });
-      } else if (refs.length) {
-        control.value = refs[refs.length - 1];
-      }
-    }
-    function hasOption(control, ref) {
-      return Array.from(control.querySelectorAll('option, vscode-option')).some((option) => optionValue(option) === ref);
-    }
-    function relatedRefsFor(control, ref) {
-      const option = Array.from(control.querySelectorAll('option, vscode-option')).find((candidate) => optionValue(candidate) === ref);
-      const relatedRefs = option?.dataset.relatedRefs || '';
-      return relatedRefs.split(',').filter(Boolean);
-    }
-    function expandRelatedRefs(control, refs) {
-      const expanded = [];
-      const seen = new Set();
-      const queue = refs.filter(Boolean);
-      while (queue.length) {
-        const ref = queue.shift();
-        if (!ref || seen.has(ref)) continue;
-        seen.add(ref);
-        expanded.push(ref);
-        relatedRefsFor(control, ref).forEach((relatedRef) => {
-          if (!seen.has(relatedRef)) queue.push(relatedRef);
-        });
-      }
-      return expanded;
-    }
-    function selectedRangeBase() {
-      const selected = selectedValues(base);
-      const currentValue = Array.isArray(base.value) ? base.value[base.value.length - 1] : base.value;
-      return selected[selected.length - 1] || currentValue || '';
-    }
-    function syncRange() {
-      vscode.postMessage({ type: 'setRange', base: selectedRangeBase(), head: head.value, version: version.value });
-    }
-    [base, head, version].forEach((input) => input.addEventListener('input', syncRange));
-    document.addEventListener('click', (event) => {
-      const button = event.target.closest('button');
-      if (!button) return;
-      const action = button.dataset.action;
-      if (document.body.dataset.modelBusy === 'true' && ['suggestAll', 'suggest', 'generateConventionalCommit', 'inferConventionalCommit', 'inferAllConventionalCommits', 'regenerateSuggestion', 'regenerateAll'].includes(action || '')) return;
-      syncRange();
-      if (action === 'filterItems') {
-        const filter = button.dataset.filter || 'all';
-        document.body.dataset.filter = filter;
-        document.querySelectorAll('.meta-card').forEach((card) => card.classList.toggle('active', card.dataset.filter === filter));
-        const target = filter === 'released' || filter === 'unreleased' ? document.getElementById('releases-panel') : document.getElementById('changes-panel');
-        target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        vscode.setState({ ...getStoredState(), releaseFilter: filter });
-      }
-      if (action === 'scan') vscode.postMessage({ type: 'scan' });
-      if (action === 'suggestAll') vscode.postMessage({ type: 'suggestAll' });
-      if (action === 'preview') vscode.postMessage({ type: 'preview' });
-      if (action === 'refresh') vscode.postMessage({ type: 'refresh' });
-      if (action === 'clearWorkingState') vscode.postMessage({ type: 'clearWorkingState' });
-      if (action === 'clearSuggestionCache') vscode.postMessage({ type: 'clearSuggestionCache' });
-      if (action === 'openSources') vscode.postMessage({ type: 'openSources' });
-      if (action === 'closeSources') {
-        const picker = document.getElementById('source-picker');
-        if (picker) picker.open = false;
-      }
-      if (action === 'closeBasePicker') {
-        const picker = document.getElementById('base-picker');
-        if (picker) picker.open = false;
-      }
-      if (action === 'cancel') vscode.postMessage({ type: 'cancel' });
-      if (action === 'cancelRequest') vscode.postMessage({ type: 'cancelRequest', requestId: Number(button.dataset.request) });
-      if (action === 'changeModel') vscode.postMessage({ type: 'changeModel' });
-      if (action === 'diagnoseOllama') vscode.postMessage({ type: 'diagnoseOllama' });
-      if (action === 'warmupOllama') vscode.postMessage({ type: 'warmupOllama' });
-      if (action === 'startMcpServer') vscode.postMessage({ type: 'startMcpServer' });
-      if (action === 'setTone') vscode.postMessage({ type: 'setTone', tone: button.dataset.tone });
-      if (action === 'togglePromptPayloads') vscode.postMessage({ type: 'togglePromptPayloads' });
-      if (action === 'toggleReasoningPayloads') vscode.postMessage({ type: 'toggleReasoningPayloads' });
-      if (action === 'togglePayloadRedaction') vscode.postMessage({ type: 'togglePayloadRedaction' });
-      if (action === 'copyText') {
-        const block = button.closest('details')?.querySelector('pre');
-        vscode.postMessage({ type: 'copyText', text: block?.textContent || '', label: button.dataset.copyLabel || 'payload' });
-      }
-      if (action === 'applyChangelog') vscode.postMessage({ type: 'apply', target: 'changelog' });
-      if (action === 'applyRelease') vscode.postMessage({ type: 'apply', target: 'github-release' });
-      if (action === 'useBase') vscode.postMessage({ type: 'useRef', ref: button.dataset.ref, slot: 'base' });
-      if (action === 'useHead') vscode.postMessage({ type: 'useRef', ref: button.dataset.ref, slot: 'head' });
-      if (action === 'ready') vscode.postMessage({ type: 'mark', itemId: button.dataset.item, status: 'ready' });
-      if (action === 'accept') vscode.postMessage({ type: 'mark', itemId: button.dataset.item, status: 'accepted' });
-      if (action === 'hide') vscode.postMessage({ type: 'mark', itemId: button.dataset.item, status: 'hidden' });
-      if (action === 'unhide') vscode.postMessage({ type: 'mark', itemId: button.dataset.item, status: 'needs-review' });
-      if (action === 'prompt') vscode.postMessage({ type: 'prompt', itemId: button.dataset.item });
-      if (action === 'suggest') vscode.postMessage({ type: 'suggest', itemId: button.dataset.item });
-      if (action === 'generateConventionalCommit' || action === 'inferConventionalCommit') vscode.postMessage({ type: 'inferConventionalCommit', sha: button.dataset.sha });
-      if (action === 'inferAllConventionalCommits') vscode.postMessage({ type: 'inferAllConventionalCommits' });
-      if (action === 'applySuggestion') vscode.postMessage({ type: 'applySuggestion', itemId: button.dataset.item, suggestionIndex: Number(button.dataset.index) });
-      if (action === 'skipSuggestion') vscode.postMessage({ type: 'skipSuggestion', itemId: button.dataset.item });
-      if (action === 'regenerateSuggestion') vscode.postMessage({ type: 'regenerateSuggestion', itemId: button.dataset.item });
-      if (action === 'regenerateAll') vscode.postMessage({ type: 'regenerateAll' });
-      if (action === 'feedbackPositive') vscode.postMessage({ type: 'feedbackPositive', itemId: button.dataset.item });
-      if (action === 'feedbackNegative') vscode.postMessage({ type: 'feedbackNegative', itemId: button.dataset.item });
-    });
-    const storedState = getStoredState();
-    const storedBaseRefs = storedState.selectedBaseRefs || [];
-    const storedManualBaseRefs = storedState.manualBaseRefs || [];
-    const hasStoredBaseSelection = storedState.baseSelectionTouched === true;
-    const initialBaseRefs = selectedValues(base);
-    const selectedBaseRefs = new Set(hasStoredBaseSelection ? storedBaseRefs : expandRelatedRefs(base, initialBaseRefs));
-    const manualBaseRefs = new Set(hasStoredBaseSelection ? storedManualBaseRefs : initialBaseRefs);
-    function recomputeBaseSelection() {
-      selectedBaseRefs.clear();
-      expandRelatedRefs(base, Array.from(manualBaseRefs)).forEach((ref) => selectedBaseRefs.add(ref));
-    }
-    function setBaseSelection(ref, selected, manual) {
-      if (!ref) return;
-      if (manual) {
-        if (selected) manualBaseRefs.add(ref);
-        else manualBaseRefs.delete(ref);
-      }
-      recomputeBaseSelection();
-    }
-    function syncBaseSelection() {
-      document.querySelectorAll('.source-toggle[data-ref]').forEach((input) => {
-        input.checked = selectedBaseRefs.has(input.dataset.ref);
-      });
-      document.querySelectorAll('.pr-toggle[data-refs]').forEach((input) => {
-        const refs = input.dataset.refs.split(',').filter(Boolean);
-        input.checked = refs.length > 0 && refs.every((ref) => selectedBaseRefs.has(ref));
-        input.indeterminate = refs.some((ref) => selectedBaseRefs.has(ref)) && !input.checked;
-      });
-      document.querySelectorAll('.base-tree-toggle[data-ref]').forEach((input) => {
-        input.checked = selectedBaseRefs.has(input.dataset.ref);
-      });
-      document.querySelectorAll('.base-tree-item[data-ref]').forEach((item) => {
-        const isSelected = selectedBaseRefs.has(item.dataset.ref);
-        item.selected = isSelected;
-        item.toggleAttribute('selected', isSelected);
-      });
-      document.querySelectorAll('.source-row[data-ref]').forEach((row) => {
-        const ref = row.dataset.ref;
-        const isSelected = selectedBaseRefs.has(ref);
-        const isAutoSelected = isSelected && !manualBaseRefs.has(ref);
-        row.classList.toggle('selected-source', isSelected);
-        row.classList.toggle('auto-selected-source', isAutoSelected);
-        const state = row.querySelector('.source-state');
-        if (state) {
-          state.textContent = isAutoSelected ? 'auto-selected' : isSelected ? 'selected' : '';
-        }
-      });
-      const refs = Array.from(selectedBaseRefs);
-      const autoRefs = refs.filter((ref) => !manualBaseRefs.has(ref));
-      const selectedRefs = refs.filter((ref) => hasOption(base, ref));
-      setSelectedValues(base, selectedRefs.length ? selectedRefs : refs);
-      const count = document.getElementById('base-selection-count');
-      const list = document.getElementById('base-selection-list');
-      const selectedLabel = refs.length === 1 ? '1 selected source' : refs.length + ' selected sources';
-      const autoLabel = autoRefs.length ? ' (' + autoRefs.length + ' auto-selected)' : '';
-      if (count) count.textContent = selectedLabel + autoLabel;
-      if (list) {
-        list.textContent = '';
-        refs.slice(0, 8).forEach((ref) => {
-          const chip = document.createElement('span');
-          chip.textContent = ref;
-          chip.classList.toggle('auto-selected-chip', !manualBaseRefs.has(ref));
-          list.appendChild(chip);
-        });
-      }
-      const sourcePickerCount = document.getElementById('source-picker-count');
-      const sourcePickerLabel = document.getElementById('source-picker-label');
-      const basePickerCount = document.getElementById('base-picker-count');
-      const basePickerLabel = document.getElementById('base-picker-label');
-      const sourceTotal = document.getElementById('source-selection-total');
-      const sourceAuto = document.getElementById('source-selection-auto');
-      if (sourceTotal) sourceTotal.textContent = String(refs.length);
-      if (sourceAuto) sourceAuto.textContent = autoRefs.length ? 'includes ' + autoRefs.length + ' auto-selected source(s)' : 'manual selection only';
-      if (sourcePickerCount) sourcePickerCount.textContent = selectedLabel + autoLabel;
-      if (sourcePickerLabel) sourcePickerLabel.textContent = refs[refs.length - 1] || 'Select sources';
-      if (basePickerCount) basePickerCount.textContent = selectedLabel + autoLabel;
-      if (basePickerLabel) basePickerLabel.textContent = refs[refs.length - 1] || 'Select base refs';
-      vscode.setState({ ...getStoredState(), selectedBaseRefs: refs, manualBaseRefs: Array.from(manualBaseRefs), baseSelectionTouched: true });
-      syncRange();
-    }
-    document.addEventListener('change', (event) => {
-      const input = event.target;
-      if (!(input instanceof HTMLInputElement)) return;
-      if (input.classList.contains('source-toggle')) {
-        setBaseSelection(input.dataset.ref, input.checked, true);
-        syncBaseSelection();
-      }
-      if (input.classList.contains('pr-toggle')) {
-        setBaseSelection(input.dataset.ref, input.checked, true);
-        syncBaseSelection();
-      }
-      if (input.classList.contains('base-tree-toggle')) {
-        setBaseSelection(input.dataset.ref, input.checked, true);
-        syncBaseSelection();
-      }
-    });
-    base.addEventListener('change', () => {
-      selectedBaseRefs.clear();
-      manualBaseRefs.clear();
-      const manualRefs = selectedValues(base);
-      const manualRefSet = new Set(manualRefs);
-      expandRelatedRefs(base, manualRefs).forEach((ref) => setBaseSelection(ref, true, manualRefSet.has(ref)));
-      syncBaseSelection();
-    });
-    const restoredFilter = getStoredState().releaseFilter;
-    if (restoredFilter) {
-      document.body.dataset.filter = restoredFilter;
-      document.querySelectorAll('.meta-card').forEach((card) => card.classList.toggle('active', card.dataset.filter === restoredFilter));
-    }
-    syncBaseSelection();
+    ${controlScript()}
   </script>
 </body>
 </html>`;
@@ -377,13 +159,10 @@ export function buildReleaseReleasesHtml(state: ReleaseReleasesRenderState): str
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <style>${styles()}</style>
+  <style>${viewStyles()}</style>
 </head>
-<body>
+<body${themeAttribute(state.appearance)}>
   <main>
-    <div class="toolbar view-toolbar">
-      <span class="title"><span class="brand-mark">V</span><span>RELEASE NOTES</span><small>READY TO SHIP</small></span>
-    </div>
     ${renderReleasesPanel(state)}
   </main>
   <script nonce="${nonce}">
@@ -396,7 +175,7 @@ export function buildReleaseReleasesHtml(state: ReleaseReleasesRenderState): str
       if (action === 'useBase') vscode.postMessage({ type: 'useRef', ref: button.dataset.ref, slot: 'base' });
       else if (action === 'useHead') vscode.postMessage({ type: 'useRef', ref: button.dataset.ref, slot: 'head' });
       else if (action === 'copyText') {
-        const block = button.closest('details')?.querySelector('pre');
+        const block = button.closest('details, .sub-panel')?.querySelector('pre');
         vscode.postMessage({ type: 'copyText', text: block?.textContent || '', label: button.dataset.copyLabel || 'payload' });
       } else {
         vscode.postMessage({ type: 'openControl' });
@@ -414,14 +193,11 @@ export function buildReleaseActivityHtml(state: ReleaseActivityRenderState): str
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <style>${styles()}</style>
+  <style>${viewStyles()}</style>
 </head>
-<body>
+<body${themeAttribute(state.appearance)}>
   <main>
-    <div class="toolbar view-toolbar">
-      <span class="title">${renderIcon("terminal")}<span>ACTIVITY</span><small>REQUESTS AND MODEL OUTPUT</small></span>
-    </div>
-    ${state.requests.length ? renderRequests(state.requests, true) : renderEmptyState("terminal", "No activity yet", "Run a Verlato command to see request and model activity.")}
+    ${state.requests.length ? renderRequests(state.requests, true) : renderEmptyState("terminal", "Nothing has run yet", "Every command Verlato runs shows up here with its output, and so does everything a model was sent and what it answered.")}
   </main>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
@@ -441,99 +217,726 @@ export function buildReleaseActivityHtml(state: ReleaseActivityRenderState): str
 </html>`;
 }
 
-function renderModelBadge(settings: ModelSettings): string {
-  const detail = modelDetail(settings);
-  return `<button class="model-badge" data-action="changeModel" title="${escapeHtml(detail)}" data-tooltip="${escapeHtml(detail)}">
-    <span class="model-mark">${renderIcon("intent")}</span>
-    <span class="model-name">${escapeHtml(modelBadgeLabel(settings))}</span>
-  </button>`;
-}
-
 type VerlatoIconName =
   | "apply"
   | "branch"
+  | "check"
+  | "close"
   | "copy"
   | "diff"
   | "document"
+  | "edit"
+  | "eye"
+  | "eye-closed"
   | "intent"
+  | "more"
   | "refresh"
+  | "sparkle"
   | "stop"
   | "terminal"
+  | "thumbs-down"
+  | "thumbs-up"
   | "warning";
 
+/** Icons drawn on VS Code's 16px codicon grid, stroked with the current text colour. */
 function renderIcon(name: VerlatoIconName): string {
-  const common = `class="verlato-icon ${name}" viewBox="0 0 24 24" aria-hidden="true"`;
+  const common = `class="verlato-icon ${name}" viewBox="0 0 16 16" aria-hidden="true"`;
   switch (name) {
     case "diff":
-      return `<svg ${common}><path class="plus" d="M5 5v6M2 8h6"/><path class="line add" d="M11 5h9M11 9h6"/><path class="minus" d="M2 18h6"/><path class="line remove" d="M11 15h8M11 19h5"/></svg>`;
+      return `<svg ${common}><path d="M4 2.5v4M2 4.5h4M2 11.5h4M9 4.5h5M9 11.5h5"/></svg>`;
     case "branch":
-      return `<svg ${common}><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="12" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M8.3 6.2c5 1.2 5.1 4.6 7.3 5.4M8.3 17.8c5-1.2 5.1-4.6 7.3-5.4M6 7.5v9"/></svg>`;
+      return `<svg ${common}><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-3 2.6-7 4"/></svg>`;
     case "intent":
-      return `<svg ${common}><circle cx="5" cy="6" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="5" cy="18" r="2"/><path class="line intent-line" d="M10 6h9M10 12h6M10 18h10"/></svg>`;
+    case "sparkle":
+      return `<svg ${common}><path d="M7 2.5 8.2 6 11.5 7 8.2 8 7 11.5 5.8 8 2.5 7 5.8 6zM12.5 10.5l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/></svg>`;
     case "document":
-      return `<svg ${common}><path d="M6 3.5h8l4 4V20.5H6z"/><path d="M14 3.5v4h4M9 12h6M9 16h6"/></svg>`;
+      return `<svg ${common}><path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3M6 8.5h4M6 11h4"/></svg>`;
     case "refresh":
-      return `<svg ${common}><path d="M18.5 8.5A7 7 0 0 0 6 6l-1.5 2.5M5 4v4.5h4.5M5.5 15.5A7 7 0 0 0 18 18l1.5-2.5M19 20v-4.5h-4.5"/></svg>`;
+      return `<svg ${common}><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v2.8h-2.8"/></svg>`;
     case "stop":
-      return `<svg ${common}><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+      return `<svg ${common}><rect class="solid" x="4" y="4" width="8" height="8" rx="1"/></svg>`;
     case "terminal":
-      return `<svg ${common}><path d="M4 6h16v12H4z"/><path d="m7 10 3 2-3 2M12 15h5"/></svg>`;
+      return `<svg ${common}><rect x="1.5" y="3" width="13" height="10" rx="1"/><path d="m4 6.5 2 1.5-2 1.5M8 10h3.5"/></svg>`;
     case "warning":
-      return `<svg ${common}><path d="M12 4 21 20H3z"/><path d="M12 9v5M12 17h.01"/></svg>`;
+      return `<svg ${common}><path d="M8 2 14.5 13.5h-13zM8 6.5v3.5M8 11.8v.2"/></svg>`;
     case "copy":
-      return `<svg ${common}><rect x="8" y="8" width="10" height="12" rx="1.5"/><path d="M6 16H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>`;
+      return `<svg ${common}><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/></svg>`;
     case "apply":
-      return `<svg ${common}><path d="m5 12 4 4L19 6"/><path class="line add" d="M5 6h6M5 18h14"/></svg>`;
+    case "check":
+      return `<svg ${common}><path d="m3 8.5 3.2 3L13 4.5"/></svg>`;
+    case "close":
+      return `<svg ${common}><path d="m4 4 8 8M12 4l-8 8"/></svg>`;
+    case "edit":
+      return `<svg ${common}><path d="M10.5 2.5 13.5 5.5 6 13H3v-3zM9 4l3 3"/></svg>`;
+    case "eye":
+      return `<svg ${common}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`;
+    case "eye-closed":
+      return `<svg ${common}><path d="M2 6c1.2 2 3.3 3.5 6 3.5S12.800 8 14 6M8 9.500V12M4.500 8.700 3.300 10.500M11.500 8.700l1.200 1.800"/></svg>`;
+    case "more":
+      return `<svg ${common}><circle class="solid" cx="3.500" cy="8" r="1.100"/><circle class="solid" cx="8" cy="8" r="1.100"/><circle class="solid" cx="12.500" cy="8" r="1.100"/></svg>`;
+    case "thumbs-up":
+      return `<svg ${common}><path d="M5.500 7 8 2.500c1 0 1.700.800 1.500 1.800L9 6.500h3.300c.800 0 1.400.700 1.200 1.500l-.900 4c-.100.600-.600 1-1.200 1H5.500zM5.500 7h-3v6h3"/></svg>`;
+    case "thumbs-down":
+      return `<svg ${common}><path d="M5.500 9 8 13.500c1 0 1.700-.800 1.500-1.800L9 9.500h3.300c.800 0 1.400-.700 1.200-1.500l-.900-4c-.100-.600-.600-1-1.200-1H5.500zM5.500 9h-3V3h3"/></svg>`;
   }
 }
 
 function renderBrandMark(): string {
   return `<svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true">
-    <path class="brand-v-green" d="M22 24h20l22 58 22-58h20L72 104H56L22 24z"/>
-    <path class="brand-v-blue" d="M64 82 86 24h20L72 104H56l8-22z"/>
-    <path class="brand-line brand-line-add" d="M84 48h24"/>
-    <path class="brand-line brand-line-neutral" d="M80 64h28"/>
-    <path class="brand-line brand-line-remove" d="M76 80h20"/>
+    <path class="brand-v-a" d="M22 24h20l22 58 22-58h20L72 104H56L22 24z"/>
+    <path class="brand-v-b" d="M64 82 86 24h20L72 104H56l8-22z"/>
+    <path class="brand-line add" d="M88 48h24"/>
+    <path class="brand-line same" d="M84 64h28"/>
+    <path class="brand-line remove" d="M80 80h20"/>
   </svg>`;
 }
 
-function renderProcessRail(progress: ActiveOperationProgress | undefined): string {
-  const active = activeProcessStep(progress);
-  const steps: { id: string; icon: VerlatoIconName; label: string; detail: string }[] = [
-    { id: "diffs", icon: "diff", label: "Diffs", detail: "Source of truth" },
-    { id: "commits", icon: "branch", label: "Conventional commits", detail: "Enhance when available" },
-    { id: "intent", icon: "intent", label: "Intent inference", detail: "Accurate and grouped" },
-    { id: "notes", icon: "document", label: "Release notes", detail: "Ready to ship" },
-  ];
-  return `<nav class="process-rail" aria-label="Diff-first release flow">
-    ${steps.map((step, index) => `<span class="process-step${active === step.id ? " active" : ""}" data-step="${step.id}">
-      ${renderIcon(step.icon)}
-      <span><strong>${escapeHtml(step.label)}</strong><small>${escapeHtml(step.detail)}</small></span>
-    </span>${index < steps.length - 1 ? `<span class="process-arrow" aria-hidden="true"></span>` : ""}`).join("")}
-  </nav>`;
-}
-
-function activeProcessStep(progress: ActiveOperationProgress | undefined): string {
-  if (!progress) {
-    return "diffs";
-  }
-  if (progress.kind === "suggest") {
-    return "intent";
-  }
-  if (progress.kind === "apply") {
-    return "notes";
-  }
-  if (progress.kind === "scan" || progress.kind === "refresh") {
-    return "diffs";
-  }
-  return "diffs";
-}
-
-function renderEmptyState(icon: VerlatoIconName, title: string, detail: string): string {
+function renderEmptyState(icon: VerlatoIconName, title: string, detail: string, actions = ""): string {
   return `<div class="empty-state">
     ${renderIcon(icon)}
     <strong>${escapeHtml(title)}</strong>
     <span>${escapeHtml(detail)}</span>
+    ${actions ? `<div class="actions">${actions}</div>` : ""}
+  </div>`;
+}
+
+function renderLoading(): string {
+  return `<section class="loading" aria-busy="true" aria-live="polite">
+    <p>Reading tags, branches and commits…</p>
+    <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+  </section>`;
+}
+
+// ---- welcome (nothing drafted yet) ------------------------------------------------------------
+
+function renderWelcome(state: ReleaseControlRenderState): string {
+  return `<section class="welcome">
+    ${renderBrandMark()}
+    <h1>Release notes from what your code actually changed</h1>
+    <p>Verlato reads the commits since your last release, groups them into changes and drafts a line for each. You review the draft, then write it to your changelog.</p>
+    ${renderRangeForm(state, "Draft release notes")}
+    <div class="example" aria-label="Example of what Verlato produces">
+      <div class="example-caption">For example, these three commits</div>
+      <div class="example-commits">
+        <span><b>6ecd58b</b>fix: reject tasks with empty titles</span>
+        <span><b>2586557</b>refactor(tasks): rename open_tasks to pending</span>
+        <span><b>249231a</b>wip</span>
+      </div>
+      <div class="example-note">
+        <small>become one line under “Fixed”</small>
+        <p>Rejected tasks with empty titles. Renamed <code>open_tasks</code> to <code>pending</code>; added <code>overdue</code>.</p>
+        <span class="example-flag">${renderIcon("warning")}Flagged: a public function was renamed</span>
+      </div>
+    </div>
+    <ol class="steps">
+      <li><span><strong>Draft.</strong> Runs on this machine. No model, account or network needed.</span></li>
+      <li><span><strong>Review.</strong> Approve, edit or leave out each change. Risky ones are flagged.</span></li>
+      <li><span><strong>Write.</strong> Add the release to CHANGELOG.md or a release file.</span></li>
+    </ol>
+    <p class="quiet">Want a model to polish the wording later? <button class="link" data-action="changeModel">Choose an AI model</button><br>First time here? <button class="link" data-command="verlato.openWalkthrough">Take the tour</button></p>
+  </section>`;
+}
+
+// ---- range ------------------------------------------------------------------------------------
+
+/** The next version implied by the largest SemVer impact in the draft, when the base is a version tag. */
+export function suggestNextVersion(base: string, document: DraftDocument | undefined): { version: string; reason: string } | undefined {
+  const match = /^(v?)(\d+)\.(\d+)\.(\d+)$/.exec((base ?? "").trim());
+  const items = document?.sections.flatMap((section) => section.items).filter((item) => !item.hidden) ?? [];
+  if (!match || !items.length) {
+    return undefined;
+  }
+  const [, prefix, major, minor, patch] = match;
+  const impacts = new Set(items.map((item) => item.semver));
+  if (impacts.has("major")) {
+    return { version: `${prefix}${Number(major) + 1}.0.0`, reason: "it has a breaking change" };
+  }
+  if (impacts.has("minor")) {
+    return { version: `${prefix}${major}.${Number(minor) + 1}.0`, reason: "it adds something new" };
+  }
+  return { version: `${prefix}${major}.${minor}.${Number(patch) + 1}`, reason: "it only fixes things" };
+}
+
+function renderRangeForm(state: ReleaseControlRenderState, actionLabel: string): string {
+  const version = state.range.version ?? "Unreleased";
+  const suggestion = !version.trim() || version === "Unreleased" ? suggestNextVersion(state.range.base, state.document) : undefined;
+  const noTags = Boolean(state.overview) && !(state.overview?.tags.length);
+  const firstCommit = state.overview?.commits[state.overview.commits.length - 1]?.sha;
+  const baseHint = !noTags
+    ? ""
+    : state.range.base === "HEAD~10"
+      ? `<span class="field-hint">This repository has no tags yet, so the draft starts 10 commits back. Pick the commit of your last release for an exact range.</span>`
+      : state.range.base === firstCommit
+        ? `<span class="field-hint">This repository has no tags yet, so the draft covers everything after its first commit.</span>`
+        : "";
+  const versionHint = suggestion
+    ? `<span class="version-suggestion">Suggested: <button class="link" data-action="useVersion" data-version="${escapeHtml(suggestion.version)}">${escapeHtml(suggestion.version)}</button> because ${escapeHtml(suggestion.reason)}.</span>`
+    : "";
+  return `<div class="range-form">
+    <div class="range-row">
+      <div class="field">
+        <label for="base">Since</label>
+        <select id="base" title="Where the previous release ended. Usually your latest tag.">
+          ${renderNativeRefOptions(state, "base")}
+        </select>
+      </div>
+      <div class="field">
+        <label for="head">Up to</label>
+        <select id="head" title="The last commit to include. HEAD is your current commit.">
+          ${renderNativeRefOptions(state, "head")}
+        </select>
+      </div>
+    </div>
+    ${baseHint}
+    <div class="field">
+      <label for="version">Version name</label>
+      <input id="version" value="${escapeHtml(version)}" placeholder="v1.2.0 or Unreleased" spellcheck="false">
+      ${versionHint}
+    </div>
+    <button class="primary wide" data-action="scan"${state.busy ? " disabled" : ""}>${state.busy ? "Reading commits…" : escapeHtml(actionLabel)}</button>
+  </div>`;
+}
+
+// ---- draft (review) ---------------------------------------------------------------------------
+
+function renderDraftScreen(state: ReleaseControlRenderState, modelBusy: boolean): string {
+  const document = state.document;
+  const sections = document?.sections ?? [];
+  const items = sections.flatMap((section) => section.items);
+  const commitsBySha = commitLookup(state.overview);
+  const suggestionsById = new Map((state.suggestions?.items ?? []).map((item) => [item.item_id, item]));
+  const itemIds = new Set(items.map((item) => item.id));
+  const orphanSuggestions = (state.suggestions?.items ?? []).filter((item) => !itemIds.has(item.item_id));
+  const version = state.range.version ?? document?.version ?? "Unreleased";
+  const rangeText = `${state.range.base || "start"} to ${state.range.head ?? "HEAD"}`;
+  const list = items.length
+    ? `${renderLedger(items)}
+      ${renderListBar(items, modelBusy, countDraftCommits(document))}
+      ${renderSuggestionRun(state.suggestions, modelBusy)}
+      ${sections.map((section) => renderSection(section, modelBusy, commitsBySha, state.conventionalCommits, state.conventionalCommitErrors, suggestionsById)).join("")}
+      ${orphanSuggestions.map((item) => renderItemSuggestion(item, modelBusy, true)).join("")}
+      <div class="empty-state" id="filter-empty" hidden><strong>Nothing here</strong><span>No change in this draft matches that filter.</span></div>`
+    : renderEmptyState(
+      "diff",
+      `No changes between ${state.range.base || "the start"} and ${state.range.head ?? "HEAD"}`,
+      "There are no commits in this range, so there is nothing to write about. Pick an earlier “Since” above, or make some commits first.",
+    );
+  return `<details class="range-panel" id="range-panel"${items.length ? "" : " open"}>
+      <summary title="Change the range or the version name">
+        <strong>${escapeHtml(version)}</strong>
+        <span class="range-text">${escapeHtml(rangeText)}</span>
+        <span class="summary-action">Change</span>
+      </summary>
+      ${renderRangeForm(state, "Draft again")}
+    </details>
+    <section class="review" id="changes-panel">
+      ${list}
+    </section>`;
+}
+
+function renderLedger(items: DraftItem[]): string {
+  const groups = items.map(itemGroup);
+  const review = groups.filter((group) => group === "review").length;
+  const done = groups.filter((group) => group === "done").length;
+  const hidden = groups.filter((group) => group === "hidden").length;
+  const publishable = review + done;
+  const headline = review === 0
+    ? `<strong>All ${plural(publishable, "change")} reviewed.</strong>`
+    : `<strong>${done} of ${publishable}</strong> ready to publish. ${review === 1 ? "1 needs" : `${review} need`} your review.`;
+  return `<div class="ledger" role="group" aria-label="Review progress">
+    <div class="ledger-bar">${items.map((item, index) => `<button class="seg ${groups[index]}" data-action="jumpToItem" data-item="${escapeHtml(item.id)}" title="${escapeHtml(`${STATUS_LABELS[item.hidden ? "hidden" : item.status] ?? item.status}: ${item.title}`)}" aria-label="${escapeHtml(`Go to ${item.title}`)}"></button>`).join("")}</div>
+    <p class="ledger-text">${headline}${hidden ? ` ${hidden} left out.` : ""}</p>
+  </div>`;
+}
+
+function renderListBar(items: DraftItem[], modelBusy: boolean, commitCount: number): string {
+  const groups = items.map(itemGroup);
+  const count = (group: ItemGroup) => groups.filter((candidate) => candidate === group).length;
+  const filters: [string, string, number][] = [
+    ["all", "All", items.length],
+    ["review", "Needs review", count("review")],
+    ["done", "Ready", count("done")],
+    ["hidden", "Left out", count("hidden")],
+  ];
+  return `<div class="list-bar">
+    <div class="filters" role="group" aria-label="Filter changes">
+      ${filters.map(([filter, label, total], index) => `<button data-action="filterItems" data-filter="${filter}" aria-pressed="${index === 0 ? "true" : "false"}">${label}<span class="count">${total}</span></button>`).join("")}
+    </div>
+    <details class="menu">
+      <summary title="More actions for this draft" aria-label="More actions for this draft">${renderIcon("more")}</summary>
+      <div class="menu-list">
+        <button class="model-action" data-action="suggestAll"${modelBusy ? " disabled" : ""}>Suggest wording for every change</button>
+        <button class="model-action" data-action="inferAllConventionalCommits"${modelBusy || commitCount < 1 ? " disabled" : ""}>Suggest a commit message for every commit</button>
+        <hr>
+        <button data-action="preview">Open the full preview</button>
+        <button data-action="openReleases">Show the notes as they will be written</button>
+        <button data-action="refresh">Refresh tags, branches and commits</button>
+      </div>
+    </details>
+  </div>`;
+}
+
+function renderSection(
+  section: { title: string; items: DraftItem[] },
+  modelBusy = false,
+  commitsBySha: Map<string, RepositoryCommit> = new Map(),
+  conventionalCommits: Record<string, ConventionalCommitDraft> | undefined = undefined,
+  conventionalCommitErrors: Record<string, string> | undefined = undefined,
+  suggestionsById: Map<string, DraftSuggestionItem> = new Map(),
+): string {
+  return `<section class="group">
+    <h3>${escapeHtml(section.title)}<span class="count">${section.items.length}</span></h3>
+    ${section.items.map((item) => renderItem(item, modelBusy, commitsBySha, conventionalCommits, conventionalCommitErrors, suggestionsById.get(item.id))).join("")}
+  </section>`;
+}
+
+/** Short, on-the-card versions of the reasons an item was routed to review. */
+export function semanticFlags(item: DraftItem): string[] {
+  const flags: string[] = [];
+  const signals = item.commit_signals ?? [];
+  if (signals.includes("semantic:api-break-candidate")) {
+    flags.push("Possible breaking change: a public symbol was removed, renamed or changed signature");
+  }
+  if (item.semantic?.guardrails?.length) {
+    flags.push("A protected configuration file changed");
+  }
+  if (signals.includes("semantic:conflict")) {
+    flags.push("The commit message says behaviour changed, but only formatting did");
+  }
+  if ((item.semantic?.files_unreviewed ?? 0) > 0) {
+    flags.push(`${plural(item.semantic?.files_unreviewed ?? 0, "file")} could not be reviewed`);
+  }
+  return flags;
+}
+
+function renderItem(
+  item: DraftItem,
+  modelBusy = false,
+  commitsBySha: Map<string, RepositoryCommit> = new Map(),
+  conventionalCommits: Record<string, ConventionalCommitDraft> | undefined = undefined,
+  conventionalCommitErrors: Record<string, string> | undefined = undefined,
+  suggestion: DraftSuggestionItem | undefined = undefined,
+): string {
+  const id = escapeHtml(item.id);
+  const group = itemGroup(item);
+  const ref = item.pr_number ? `#${item.pr_number}` : item.commit_shas?.[0]?.slice(0, 7) ?? "";
+  const commitCount = item.commit_shas?.length ?? 0;
+  const statusKey = group === "hidden" ? "hidden" : item.status;
+  const statusLabel = STATUS_LABELS[statusKey] ?? item.status;
+  const edited = Boolean(item.edited_summary);
+  const flags = group === "hidden" ? [] : semanticFlags(item);
+  const meta = [
+    item.area,
+    item.semver && item.semver !== "none" ? `${item.semver} change` : "",
+    commitCount > 1 ? plural(commitCount, "commit") : "",
+    `${Math.round(item.confidence * 100)}% confident`,
+  ].filter(Boolean);
+  const primary = group === "hidden"
+    ? `<button data-action="unhide" data-item="${id}" title="Put this change back into the notes">${renderIcon("eye")}Put back</button>`
+    : `${item.status === "accepted" ? "" : `<button class="${group === "review" ? "primary" : ""}" data-action="accept" data-item="${id}" title="This line is right; include it as written">${renderIcon("check")}Approve</button>`}
+      <button data-action="edit" data-item="${id}" title="Rewrite this line yourself">${renderIcon("edit")}Edit</button>
+      <button class="model-action" data-action="suggest" data-item="${id}"${modelBusy ? " disabled" : ""} title="Ask the model for better wording">${renderIcon("sparkle")}Reword</button>`;
+  const leaveOut = group === "hidden"
+    ? ""
+    : `<button class="icon-button" data-action="hide" data-item="${id}" title="Leave this change out of the notes" aria-label="Leave this change out of the notes">${renderIcon("eye-closed")}</button>`;
+  return `<article class="item${group === "hidden" ? " left-out" : ""}" data-item-id="${id}" data-group="${group}" data-visibility="${group === "hidden" ? "hidden" : "visible"}">
+    <div class="item-head">
+      <span class="badge status ${escapeHtml(statusKey)}" title="${escapeHtml(statusTitle(statusKey))}">${escapeHtml(statusLabel)}</span>
+      ${edited && statusKey !== "edited" ? `<span class="badge" title="You changed the wording of this line">Edited</span>` : ""}
+      ${renderSemanticVerdictBadge(item.semantic)}
+      <span class="spacer"></span>
+      ${ref ? `<span class="item-ref">${escapeHtml(ref)}</span>` : ""}
+    </div>
+    <p class="summary" data-text="${escapeHtml(item.summary)}">${renderProse(item.summary)}</p>
+    <div class="item-title" title="${escapeHtml(item.title)}">From: ${escapeHtml(item.title)}</div>
+    ${flags.map((flag) => `<div class="flag">${renderIcon("warning")}<span>${escapeHtml(flag)}</span></div>`).join("")}
+    ${group === "hidden" ? `<div class="hidden-notice">Left out: this change stays in the draft but will not be written to the notes.</div>` : ""}
+    ${suggestion ? renderItemSuggestion(suggestion, modelBusy) : ""}
+    <div class="actions">
+      ${primary}
+      <span class="spacer"></span>
+      ${leaveOut}
+      <details class="menu">
+        <summary title="More actions" aria-label="More actions for this change">${renderIcon("more")}</summary>
+        <div class="menu-list">
+          ${item.status === "needs-review" || group === "hidden" ? "" : `<button data-action="needsReview" data-item="${id}">Mark as needs review</button>`}
+          ${item.status === "ready" || group === "hidden" ? "" : `<button data-action="ready" data-item="${id}">Mark as ready</button>`}
+          ${edited ? `<button data-action="resetSummary" data-item="${id}">Go back to the generated wording</button>` : ""}
+          <button data-action="prompt" data-item="${id}">Show what a model would be sent</button>
+        </div>
+      </details>
+    </div>
+    <div class="item-meta">${meta.map((entry) => `<span>${escapeHtml(entry)}</span>`).join("")}</div>
+    ${renderSemanticEvidence(item)}
+    ${renderChangesetCommits(item, commitsBySha, conventionalCommits, conventionalCommitErrors, modelBusy)}
+  </article>`;
+}
+
+function statusTitle(status: string): string {
+  switch (status) {
+    case "needs-review":
+      return "Verlato was not confident enough, or the change might break something. Read this one.";
+    case "ready":
+      return "Verlato is confident this line is right as written.";
+    case "accepted":
+      return "You approved this line.";
+    case "edited":
+      return "You rewrote this line.";
+    case "hidden":
+      return "Kept in the draft, left out of the notes.";
+    default:
+      return status;
+  }
+}
+
+function renderWriteBar(state: ReleaseControlRenderState): string {
+  const items = state.document?.sections.flatMap((section) => section.items) ?? [];
+  const review = items.filter((item) => itemGroup(item) === "review").length;
+  const visible = items.filter((item) => itemGroup(item) !== "hidden").length;
+  const version = state.range.version ?? state.document?.version ?? "Unreleased";
+  const caution = review ? ` ${review === 1 ? "1 still needs" : `${review} still need`} review.` : "";
+  return `<footer class="write-bar">
+    <span class="write-label">Write <strong>${escapeHtml(version)}</strong> (${plural(visible, "note")}) to a file.${caution}</span>
+    <div class="write-buttons">
+      <button class="${review ? "" : "primary"}" data-action="applyChangelog"${state.busy ? " disabled" : ""} title="Add this release to your changelog file">CHANGELOG.md</button>
+      <button data-action="applyRelease"${state.busy ? " disabled" : ""} title="Write the body of a GitHub release to your release file">Release file</button>
+    </div>
+  </footer>`;
+}
+
+// ---- notices ----------------------------------------------------------------------------------
+
+interface ProblemGuide {
+  title: string;
+  detail: string;
+  actions: string;
+}
+
+const linkCommand = (command: string, label: string, primary = false) =>
+  `<button${primary ? ` class="primary"` : ""} data-command="${command}">${escapeHtml(label)}</button>`;
+const linkAction = (action: string, label: string, primary = false) =>
+  `<button${primary ? ` class="primary"` : ""} data-action="${action}">${escapeHtml(label)}</button>`;
+
+/** Turn a raw error into what happened and what to do about it. */
+export function explainProblem(message: string, settings: ModelSettings): ProblemGuide {
+  const activity = linkCommand("verlato.openActivity", "Show activity log");
+  if (/not a git repository/i.test(message)) {
+    return {
+      title: "This folder is not a git repository",
+      detail: "Verlato reads commits, so it needs a repository. Initialize one here, or open a folder that already has one.",
+      actions: `${linkCommand("git.init", "Initialize repository", true)}${linkCommand("vscode.openFolder", "Open another folder")}`,
+    };
+  }
+  if (/ollama/i.test(message) && /connection refused|connect error|failed to connect|ECONNREFUSED|could not connect|error sending request|timed out/i.test(message)) {
+    return {
+      title: "Ollama is not answering",
+      detail: `Verlato tried ${settings.endpoint} and got no reply. Start Ollama (run “ollama serve”, or open the Ollama app), or choose a different model. Your draft is unaffected: only suggested wording needs a model.`,
+      actions: `${linkAction("changeModel", "Choose a different model", true)}${linkAction("diagnoseOllama", "Check Ollama again")}`,
+    };
+  }
+  if (/ollama/i.test(message) && /model .*not found|pull/i.test(message)) {
+    return {
+      title: `Ollama does not have the model “${settings.model}”`,
+      detail: `Download it by running “ollama pull ${settings.model}” in a terminal, or choose a model you already have.`,
+      actions: `${linkAction("changeModel", "Choose a different model", true)}`,
+    };
+  }
+  if (/IntentumDiff/i.test(message) && /could not be loaded|not available|parser bundle was not found|intentumdiff-python/i.test(message)) {
+    return {
+      title: "The IntentumDiff engine could not start",
+      detail: "Verlato uses it to understand what each commit changed. Download the runtime again, or check the engine for details.",
+      actions: `${linkCommand("verlato.downloadRuntime", "Download runtime", true)}${linkCommand("verlato.showSemanticEngine", "Check engine")}`,
+    };
+  }
+  if (/ENOENT|not recognized as|command not found|No such file or directory.*verlato|spawn .*verlato/i.test(message)) {
+    return {
+      title: "Verlato's runtime is not installed",
+      detail: "The extension runs a small native program called verlato and could not find it. Download it now, or point the “verlato.cliPath” setting at your own.",
+      actions: `${linkCommand("verlato.downloadRuntime", "Download runtime", true)}${linkCommand("verlato.openSettings", "Open settings")}`,
+    };
+  }
+  if (/unknown revision|bad revision|ambiguous argument|invalid revision|not a valid (object|ref)/i.test(message)) {
+    return {
+      title: "Git does not know one of the refs in this range",
+      detail: "Pick a different “Since” or “Up to”, or refresh if the tag or branch was just created.",
+      actions: `${linkAction("refresh", "Refresh", true)}${activity}`,
+    };
+  }
+  if (/No base refs selected/i.test(message)) {
+    return { title: "Pick where the release starts", detail: "Choose a tag, branch or commit under “Since”.", actions: "" };
+  }
+  return {
+    title: "That did not work",
+    detail: "Verlato reported the error below. The activity log has the full command and its output.",
+    actions: `${activity}${linkCommand("verlato.showServiceInfo", "Show diagnostics")}`,
+  };
+}
+
+/** Drop the progress telemetry lines a failed command leaves in its output, keeping the error. */
+function cleanErrorText(message: string): string {
+  const lines = message.split(/\r?\n/).filter((line) => line.trim() && !/^\s*\[verlato:[a-z-]+\]/i.test(line));
+  return lines.length ? lines.join("\n") : message;
+}
+
+function renderNotice(state: ReleaseControlRenderState): string {
+  if (state.errorMessage) {
+    const errorText = cleanErrorText(state.errorMessage);
+    const guide = explainProblem(errorText, state.modelSettings);
+    return `<div class="notice error" role="alert">
+      ${renderIcon("warning")}
+      <div class="notice-body">
+        <strong>${escapeHtml(guide.title)}</strong>
+        <span>${escapeHtml(guide.detail)}</span>
+        ${guide.actions ? `<div class="notice-actions">${guide.actions}</div>` : ""}
+        <details><summary>Error text</summary><pre>${escapeHtml(errorText)}</pre></details>
+      </div>
+      <button class="icon-button dismiss" data-action="dismissNotice" title="Dismiss" aria-label="Dismiss">${renderIcon("close")}</button>
+    </div>`;
+  }
+  if (state.busy || !state.statusMessage) {
+    return "";
+  }
+  const openFile = state.lastAppliedPath
+    ? `<div class="notice-actions"><button data-action="openFile" data-path="${escapeHtml(state.lastAppliedPath)}">Open ${escapeHtml(state.lastAppliedPath)}</button></div>`
+    : "";
+  return `<div class="notice" role="status">
+    ${renderIcon("check")}
+    <div class="notice-body"><span>${escapeHtml(state.statusMessage)}</span>${openFile}</div>
+    <button class="icon-button dismiss" data-action="dismissNotice" title="Dismiss" aria-label="Dismiss">${renderIcon("close")}</button>
+  </div>`;
+}
+
+// ---- wording and model ------------------------------------------------------------------------
+
+function onOff(value: boolean | undefined): string {
+  return value ? "On" : "Off";
+}
+
+function renderWordingPanel(state: ReleaseControlRenderState): string {
+  const settings = state.modelSettings;
+  const privacy = settings.modelPrivacy ?? "metadata-only";
+  const isOllama = settings.provider === "ollama";
+  const open = state.ollamaDoctor ? " open" : "";
+  const toneLabel = TONE_LABELS.find(([tone]) => tone === settings.suggestionTone)?.[1] ?? settings.suggestionTone;
+  return `<details class="panel model-panel"${open}>
+    <summary>Wording and model<span>${escapeHtml(modelBadgeLabel(settings))}, ${escapeHtml(toneLabel.toLowerCase())} tone</span></summary>
+    <div class="panel-body">
+      <p class="quiet">A model is only used when you ask for suggested wording. Drafting never needs one.</p>
+      <div class="setting-row" title="${escapeHtml(modelDetail(settings))}">
+        <div><span>Model</span><small>${escapeHtml(modelBadgeLabel(settings))}${isOllama ? ", running on this machine" : ""}</small></div>
+        <button data-action="changeModel">Change</button>
+      </div>
+      <div class="field">
+        <label>Tone of suggestions</label>
+        <div class="segmented tone-row" role="group" aria-label="Tone of suggestions">
+          ${TONE_LABELS.map(([tone, label]) => `<button class="${settings.suggestionTone === tone ? "selected" : ""}" aria-pressed="${settings.suggestionTone === tone}" data-action="setTone" data-tone="${tone}">${escapeHtml(label)}</button>`).join("")}
+        </div>
+      </div>
+      <div class="setting-row">
+        <div><span>Privacy</span><small>${escapeHtml(PRIVACY_LABELS[privacy] ?? privacy)}${settings.allowRemotePatches ? ". Remote patches are allowed." : ""}</small></div>
+        <button data-command="verlato.openSettings" data-query="verlato.modelPrivacy">Change</button>
+      </div>
+      <details class="subpanel"${open}>
+        <summary>Troubleshooting and advanced</summary>
+        <div class="panel-body">
+          ${isOllama ? `<div class="setting-row">
+            <div><span>Check the model</span><small>Is Ollama running, is the model loaded, and how fast is it?</small></div>
+            <button data-action="diagnoseOllama">Check</button>
+          </div>
+          <div class="setting-row">
+            <div><span>Warm up the model</span><small>Load it now so the first suggestion is quick.</small></div>
+            <button data-action="warmupOllama">Warm up</button>
+          </div>` : ""}
+          ${renderOllamaDoctor(state.ollamaDoctor)}
+          <div class="setting-row">
+            <div><span>Saved suggestions</span><small>Suggestions are remembered so asking twice is instant.</small></div>
+            <button data-action="clearSuggestionCache">Clear</button>
+          </div>
+          <div class="setting-row">
+            <div><span>Show prompts in the Activity Log</span><small>The full text sent to and received from the model.</small></div>
+            <button class="telemetry-toggle" data-action="togglePromptPayloads" aria-pressed="${Boolean(settings.includePromptPayloads)}">${onOff(settings.includePromptPayloads)}</button>
+          </div>
+          <div class="setting-row">
+            <div><span>Show the model's reasoning</span><small>When the provider exposes it.</small></div>
+            <button class="telemetry-toggle" data-action="toggleReasoningPayloads" aria-pressed="${Boolean(settings.includeReasoningPayloads)}">${onOff(settings.includeReasoningPayloads)}</button>
+          </div>
+          <div class="setting-row">
+            <div><span>Hide likely secrets in logged prompts</span><small>Keep this on unless you are debugging locally.</small></div>
+            <button class="telemetry-toggle" data-action="togglePayloadRedaction" aria-pressed="${Boolean(settings.redactPayloads)}">${onOff(settings.redactPayloads)}</button>
+          </div>
+          ${renderMcpServerControl(state.mcpServerStatus)}
+          <div class="setting-row">
+            <div><span>Discard review decisions</span><small>Forget approvals, edits and left-out changes for unpublished notes. Published releases are kept.</small></div>
+            <button data-action="clearWorkingState">Discard…</button>
+          </div>
+          <div class="setting-row">
+            <div><span>All settings</span><small>Engine, model, wording rules, privacy and performance.</small></div>
+            <button data-command="verlato.openSettings">Open</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </details>`;
+}
+
+function renderMcpServerControl(status: McpServerStatus | undefined): string {
+  const effective = status ?? {
+    state: "not-running",
+    label: "Not running",
+    detail: "No Verlato MCP server has been started from this window.",
+    command: "verlato serve",
+    configPath: ".vscode/mcp.json",
+  };
+  const running = effective.state === "running" || effective.state === "starting";
+  const command = effective.command ? ` Runs “${effective.command}”.` : "";
+  return `<div class="setting-row mcp-status ${escapeHtml(effective.state)}" title="${escapeHtml(effective.detail)}">
+      <div><span>MCP server</span><small>${escapeHtml(effective.label)}. Lets Copilot, Claude Code or Codex drive Verlato.${escapeHtml(command)}</small></div>
+      <button class="mcp-action" data-action="startMcpServer">${running ? "Show terminal" : "Start"}</button>
+    </div>`;
+}
+
+// ---- suggested wording ------------------------------------------------------------------------
+
+/** The run-level line above the list: how many suggestions arrived, and how the run went. */
+function renderSuggestionRun(preview: DraftSuggestionPreview | undefined, modelBusy = false): string {
+  if (!preview || !preview.items.length) {
+    return "";
+  }
+  const diagnostics = [
+    renderOllamaQueueWarning(preview),
+    renderSuggestionBatching(preview),
+    renderAiRunDetails(preview),
+    renderAdaptiveRecommendations(preview.adaptive_recommendations),
+  ].join("");
+  return `<div class="suggestion-run suggestions">
+    <div class="suggestion-run-head">
+      ${renderIcon("sparkle")}
+      <span>Suggested wording for ${plural(preview.items.length, "change")}. Pick one on each change, or dismiss it.</span>
+      <button class="model-action" data-action="regenerateAll"${modelBusy ? " disabled" : ""} title="Ask the model again for every change">Try all again</button>
+    </div>
+    ${diagnostics.trim() ? `<details class="suggestion-details"><summary>How this run went</summary>${diagnostics}</details>` : ""}
+  </div>`;
+}
+
+function renderItemSuggestion(item: DraftSuggestionItem, modelBusy = false, standalone = false): string {
+  const id = escapeHtml(item.item_id);
+  const details = [
+    renderSuggestionDiagnostics(item),
+    renderSuggestionComparison(item),
+    renderItemAiDetails(item),
+    renderProviderReasoning(item),
+    renderSuggestionEvidence(item),
+    renderRejectedSuggestions(item),
+  ].join("");
+  return `<div class="suggestion" data-suggestion-for="${id}">
+    <div class="suggestion-head">
+      ${renderIcon("sparkle")}<strong>Suggested wording</strong>
+      ${standalone ? `<span class="name">${escapeHtml(item.title)}</span>` : ""}
+      <span class="badge" title="The model that wrote this">${escapeHtml(item.provider)}</span>
+      ${item.tone ? `<span class="badge" title="Tone">${escapeHtml(item.tone)}</span>` : ""}
+      ${renderSuggestionCacheBadge(item)}
+      ${renderSuggestionProvisionalBadge(item)}
+    </div>
+    <div class="variants">
+      ${item.suggestions.map((suggestion, index) => `<button class="variant" data-action="applySuggestion" data-item="${id}" data-index="${index}" title="Use this wording">
+        <span>${renderProse(suggestion)}</span>
+        ${renderSimilarity(item, suggestion)}
+        <span class="use">Use this</span>
+      </button>`).join("")}
+    </div>
+    <div class="suggestion-actions">
+      <button class="model-action" data-action="regenerateSuggestion" data-item="${id}"${modelBusy ? " disabled" : ""}>Try again</button>
+      <button class="skip ghost" data-action="skipSuggestion" data-item="${id}">Dismiss</button>
+      <span class="spacer"></span>
+      <button class="icon-button" data-action="feedbackPositive" data-item="${id}" title="Useful suggestion" aria-label="Useful suggestion">${renderIcon("thumbs-up")}</button>
+      <button class="icon-button" data-action="feedbackNegative" data-item="${id}" title="Not a useful suggestion" aria-label="Not a useful suggestion">${renderIcon("thumbs-down")}</button>
+    </div>
+    ${details.trim() ? `<details class="suggestion-details"><summary>How this was produced</summary>${details}</details>` : ""}
+  </div>`;
+}
+
+// ---- Releases view ----------------------------------------------------------------------------
+
+function renderReleasesPanel(state: ReleaseReleasesRenderState): string {
+  return `<section class="releases-panel" id="releases-panel">
+    ${renderUnreleasedRelease(state.document, state.overview)}
+    ${renderReleasedReleases(state.overview)}
+  </section>`;
+}
+
+function renderUnreleasedRelease(document: DraftDocument | undefined, overview: RepositoryOverview | undefined): string {
+  if (!document) {
+    return `<div class="release-card" data-release-state="unreleased">${renderEmptyState(
+      "document",
+      "No draft yet",
+      "Once you draft release notes, the text that will be written to your changelog shows here, ready to copy.",
+      `<button class="primary" data-action="openControl">Open Release Notes</button>`,
+    )}</div>`;
+  }
+  const items = document.sections.flatMap((section) => section.items);
+  const renderedItems = items.filter((item) => !item.hidden);
+  const hiddenItems = items.length - renderedItems.length;
+  const commits = overview?.commits.filter((commit) => commit.release === null) ?? [];
+  const commitsBySha = commitLookup(overview);
+  return `<details class="release-card" open data-release-state="unreleased">
+    <summary>
+      <strong>${escapeHtml(document.version)}</strong>
+      <span class="badge">Draft</span>
+      <small>${plural(renderedItems.length, "note")} from ${plural(countDraftCommits(document), "commit")}${hiddenItems ? `, ${hiddenItems} left out` : ""}</small>
+    </summary>
+    <div class="sub-panel release-note-panel">
+      <div class="sub-panel-title"><span>As it will be written</span><button class="copy" data-action="copyText" data-copy-label="release notes" title="Copy the release notes">${renderIcon("copy")}<span>Copy</span></button></div>
+      ${renderDraftReleaseNote(document)}
+    </div>
+    <details class="sub-panel">
+      <summary>Changes<span>${renderedItems.length}</span></summary>
+      ${renderedItems.length ? renderedItems.map((item) => renderReleaseDraftRow(item, commitsBySha)).join("") : renderEmptyState("diff", "No changes", "Every change in this draft is left out.")}
+    </details>
+    ${renderReleaseCommits(commits, "Commits not in a release yet")}
+  </details>`;
+}
+
+function renderReleasedReleases(overview: RepositoryOverview | undefined): string {
+  if (!overview || !overview.releases.length) {
+    return `<div class="release-card">${renderEmptyState("document", "No past releases recorded", "Releases appear here after you mark them published with “verlato state mark-published”.")}</div>`;
+  }
+  return overview.releases.map((release) => {
+    const commits = overview.commits.filter((commit) => commit.release === release.version);
+    return `<details class="release-card" data-release-state="released">
+      <summary>
+        <strong>${escapeHtml(release.version)}</strong>
+        <small>${plural(release.itemCount, "note")}, ${plural(commits.length, "commit")}</small>
+      </summary>
+      <div class="sub-panel release-note-panel">
+        ${renderPublishedReleaseNotes(release.items ?? [])}
+      </div>
+      ${renderReleaseCommits(commits, "Commits in this release")}
+    </details>`;
+  }).join("");
+}
+
+function renderDraftReleaseNote(document: DraftDocument | undefined): string {
+  const rendered = document?.rendered["github-release"] ?? document?.rendered.changelog;
+  if (rendered?.trim()) {
+    return `<pre class="release-note" tabindex="0" data-scroll-key="release-note-unreleased">${escapeHtml(rendered.trim())}</pre>`;
+  }
+  const items = document?.sections.flatMap((section) => section.items).filter((item) => !item.hidden) ?? [];
+  if (!items.length) {
+    return renderEmptyState("document", "Nothing to write yet", "This draft has no changes that will be included.");
+  }
+  return `<div class="release-note-list">${items.map((item) => `<p><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.summary)}</span></p>`).join("")}</div>`;
+}
+
+function renderReleaseDraftRow(item: DraftItem, commitsBySha: Map<string, RepositoryCommit> = new Map()): string {
+  const source = item.summary_source === "model-suggestion" || item.summary_provenance?.source === "model-suggestion"
+    ? "wording from a model suggestion"
+    : item.edited_summary ? "wording edited by hand" : "generated wording";
+  return `<div class="release-row">
+    <div class="release-row-main">
+      <span>${escapeHtml(item.summary)}</span>
+      <small>${escapeHtml(STATUS_LABELS[item.status] ?? item.status)}, ${escapeHtml(source)}${item.semantic ? `, ${escapeHtml(SEMANTIC_VERDICT_LABELS[String(item.semantic.verdict)] ?? String(item.semantic.verdict))}` : ""}</small>
+    </div>
+    ${renderChangesetCommits(item, commitsBySha)}
   </div>`;
 }
 
@@ -554,11 +957,11 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
   const isRefresh = commandKey.startsWith("state") || running?.command === "git" || running?.command === "gh";
   const liveProgress = running ? activeRequestProgress(running) : {};
   if (isSuggest) {
-    const scope = itemId ? `item ${itemId}` : "all rendered release-note items";
+    const scope = itemId ? "one change" : "every change";
     return {
       kind: "suggest",
-      label: itemId ? "Generating suggestion" : "Generating suggestions",
-      detail: `Inferring intent from ${scope} with ${modelBadgeLabel(state.modelSettings)} | ${state.range.base}..${state.range.head ?? "HEAD"}`,
+      label: itemId ? "Asking the model for better wording" : "Asking the model for better wording",
+      detail: `Suggesting wording for ${scope} with ${modelBadgeLabel(state.modelSettings)}`,
       requestId: running?.id,
       isModelWork: true,
       ...liveProgress,
@@ -569,8 +972,8 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
     const sha = shaIndex >= 0 ? args[shaIndex + 1] : undefined;
     return {
       kind: "suggest",
-      label: "Inferring conventional commit",
-      detail: `${sha ? sha.slice(0, 12) : "selected commit"} with ${modelBadgeLabel(state.modelSettings)} | ${state.range.base}..${state.range.head ?? "HEAD"}`,
+      label: "Suggesting a commit message",
+      detail: `${sha ? sha.slice(0, 7) : "selected commit"} with ${modelBadgeLabel(state.modelSettings)}`,
       requestId: running?.id,
       isModelWork: true,
       ...liveProgress,
@@ -580,7 +983,7 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
     return {
       kind: "apply",
       label: "Writing release notes",
-      detail: `${state.range.version ?? "Unreleased"} | ${state.range.base}..${state.range.head ?? "HEAD"}`,
+      detail: `${state.range.version ?? "Unreleased"}, ${state.range.base} to ${state.range.head ?? "HEAD"}`,
       requestId: running?.id,
       isModelWork: false,
       ...liveProgress,
@@ -589,8 +992,8 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
   if (isPreview || isDraftJson) {
     return {
       kind: "scan",
-      label: isPreview ? "Generating release notes" : "Processing diffs",
-      detail: `${state.range.base}..${state.range.head ?? "HEAD"}`,
+      label: "Drafting release notes",
+      detail: `Reading commits from ${state.range.base} to ${state.range.head ?? "HEAD"}`,
       requestId: running?.id,
       isModelWork: false,
       ...liveProgress,
@@ -598,8 +1001,8 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
   }
   return {
     kind: isRefresh ? "refresh" : "command",
-    label: isRefresh ? "Analyzing repository" : "Running Verlato",
-    detail: running?.label || `${state.range.base}..${state.range.head ?? "HEAD"}`,
+    label: isRefresh ? "Reading tags, branches and commits" : "Working",
+    detail: running?.label || `${state.range.base} to ${state.range.head ?? "HEAD"}`,
     requestId: running?.id,
     isModelWork: false,
     ...liveProgress,
@@ -738,7 +1141,7 @@ function renderProgressStrip(progress: ActiveOperationProgress | undefined): str
   const meta = progress.progressText || (!progress.subheading ? progress.detail : "");
   const metaLine = meta ? `<small class="progress-meta">${escapeHtml(meta)}</small>` : "";
   const stopAction = progress.requestId === undefined
-    ? `<button class="progress-stop" data-action="cancel" title="Stop current request">${renderIcon("stop")}<span>Stop</span></button>`
+    ? `<button class="progress-stop" data-action="cancel" title="Stop what is running">${renderIcon("stop")}<span>Stop</span></button>`
     : `<button class="progress-stop" data-action="cancelRequest" data-request="${progress.requestId}" title="Stop this request">${renderIcon("stop")}<span>Stop</span></button>`;
   return `<section class="progress-strip ${escapeHtml(progress.kind)}${progress.isModelWork ? " model-work" : ""}" aria-live="polite">
     ${progressBar}
@@ -751,60 +1154,12 @@ function renderProgressStrip(progress: ActiveOperationProgress | undefined): str
   </section>`;
 }
 
-function renderDraftPanel(state: ReleaseControlRenderState): string {
-  return `<details class="section tree-section control-panel" open>
-    <summary class="section-title">${renderIcon("document")}<span>RELEASE NOTES</span><small>${escapeHtml(state.range.version ?? "Unreleased")}</small></summary>
-    <input id="version" value="${escapeHtml(state.range.version ?? "Unreleased")}" placeholder="Release version">
-    <div class="range">
-      <div class="select-field">
-        <vscode-label for="base">Base</vscode-label>
-        ${renderBaseTreePicker(state)}
-      </div>
-      <div class="select-field">
-        <span>Head</span>
-        <select id="head" title="Choose the release head ref">
-          ${renderNativeRefOptions(state, "head")}
-        </select>
-      </div>
-    </div>
-    <button class="primary" data-action="scan">${state.busy ? "Processing diffs..." : "Generate release notes"}</button>
-    <div class="split">
-      <button data-action="applyChangelog">${renderIcon("apply")}<span>CHANGELOG</span></button>
-      <button data-action="applyRelease">${renderIcon("apply")}<span>Release file</span></button>
-    </div>
-    <button class="secondary full-width" data-action="clearWorkingState" title="Clear unpublished draft review state while preserving published releases">Clear working state</button>
-    ${renderReleaseMath(state)}
-  </details>`;
-}
-
-function renderReleaseMath(state: ReleaseControlRenderState): string {
-  const draftItemCount = state.document?.item_count ?? 0;
-  const releaseNoteCount = countVisibleItems(state.document);
-  const hiddenItemCount = countHiddenItems(state.document);
-  const hiddenNote = hiddenItemCount
-    ? `${hiddenItemCount} hidden item(s) are kept out of rendered release notes.`
-    : "No draft items are hidden.";
-  const detail = draftItemCount
-    ? `Commits are grouped into changesets by PR, conventional commit signal, and changed area. ${hiddenNote}`
-    : "Generate release notes to see how commits are grouped into changesets.";
-  return `<div class="release-math" aria-live="polite">
-    <div class="release-math-flow">
-      <span><strong id="source-selection-total">0</strong><small>selected sources</small></span>
-      <span class="release-math-arrow" aria-hidden="true"></span>
-      <span><strong>${draftItemCount}</strong><small>changesets</small></span>
-      <span class="release-math-arrow" aria-hidden="true"></span>
-      <span><strong>${releaseNoteCount}</strong><small>release notes</small></span>
-    </div>
-    <small><span id="source-selection-auto">Selection updates as refs change.</span> ${escapeHtml(detail)}</small>
-  </div>`;
-}
-
 function refOptionsForState(state: ReleaseControlRenderState, slot: "base" | "head"): { value: string; label: string; group: string; relatedRefs: string[]; selectAllRoot?: boolean; selected: boolean }[] {
   const current = slot === "base" ? state.range.base : state.range.head ?? "HEAD";
   const options = releaseRefOptions(state.overview, slot);
   const hasCurrent = options.some((option) => option.value === current);
   return [
-    ...(!hasCurrent ? [{ value: current, label: `${current} (current)`, group: "Current", relatedRefs: [current] }] : []),
+    ...(!hasCurrent ? [{ value: current, label: current, group: "Selected", relatedRefs: [current] }] : []),
     ...options,
   ].map((option) => ({ ...option, selected: option.value === current }));
 }
@@ -821,235 +1176,17 @@ function renderNativeRefOptions(state: ReleaseControlRenderState, slot: "base" |
   }).join("");
 }
 
-function renderVscodeRefOptions(state: ReleaseControlRenderState, slot: "base" | "head"): string {
-  const rendered = refOptionsForState(state, slot);
-  return rendered.map((option) => {
-    const description = option.group === "Current" ? "current" : option.group;
-    const selectAllRoot = option.selectAllRoot ? ` data-release-root="true"` : "";
-    return `<vscode-option value="${escapeHtml(option.value)}" description="${escapeHtml(description)}" data-related-refs="${escapeHtml(option.relatedRefs.join(","))}"${selectAllRoot}${option.selected ? " selected" : ""}>${escapeHtml(option.label)}</vscode-option>`;
-  }).join("");
-}
-
-function renderBaseTreePicker(state: ReleaseControlRenderState): string {
-  const options = refOptionsForState(state, "base");
-  const treeItems = state.overview ? renderRepositoryBaseTree(state, options) : renderGroupedBaseTree(options);
-  return `<select id="base" class="backing-select" multiple aria-hidden="true" tabindex="-1">
-          ${renderNativeRefOptions(state, "base")}
-        </select>
-        <details class="source-dropdown base-tree-picker" id="base-picker">
-          <summary title="Choose one or more release base refs">
-            <span id="base-picker-label">Select base refs</span>
-            <small id="base-picker-count">0 selected</small>
-          </summary>
-          <div class="source-dropdown-menu base-tree-menu">
-            <vscode-tree id="base-tree" multi-select indent-guides="always">
-              ${treeItems}
-            </vscode-tree>
-            <button class="inline-action source-done" data-action="closeBasePicker">Done</button>
-          </div>
-        </details>`;
-}
-
-function renderRepositoryBaseTree(state: ReleaseControlRenderState, options: ReturnType<typeof refOptionsForState>): string {
-  const overview = state.overview;
-  if (!overview) {
-    return renderGroupedBaseTree(options);
-  }
-  const byValue = new Map(options.map((option) => [option.value, option]));
-  const prsByNumber = pullRequestsByNumber(overview);
-  const unreleasedCommits = visibleCommitsForPullRequestState(
-    overview.commits.filter((commit) => commit.release === null),
-    prsByNumber,
-  );
-  const currentOptions = options.filter((option) => option.group === "Current");
-  const tagOptions = options.filter((option) => option.group === "Tags");
-  const branchCommitRefs = overview.branches.map((branch) => (
-    branch.detail ? commitAndEarlierRefs(branch.detail, unreleasedCommits) : []
-  ));
-  const duplicateNonPrShas = duplicatedNonPrCommitShas(branchCommitRefs, unreleasedCommits);
-  const branchCoveredShas = new Set(branchCommitRefs.flat());
-  const renderedPrCommitShas = new Set<string>();
-  const renderedPrNumbers = new Set<number>();
-  const branchItems = overview.branches.map((branch, index) => {
-    const branchOption = byValue.get(branch.name) ?? {
-      value: branch.name,
-      label: branch.detail ? `${branch.name} - ${branch.detail}` : branch.name,
-      group: "Branches",
-      relatedRefs: [branch.name],
-      selected: state.range.base === branch.name,
-    };
-    const branchCommits = commitsForRefs(branchCommitRefs[index] ?? [], unreleasedCommits);
-    return renderBaseTreeBranch(branchOption, branchCommits, prsByNumber, renderedPrCommitShas, renderedPrNumbers, duplicateNonPrShas);
-  }).join("");
-  const unassignedCommits = unreleasedCommits.filter((commit) => (
-    !branchCoveredShas.has(commit.sha) && !renderedPrCommitShas.has(commit.sha)
-  ));
-  const unassignedItems = unassignedCommits.length
-    ? renderBaseTreeBranch({
-      value: "HEAD",
-      label: "Unassigned commits",
-      group: "Branches",
-      relatedRefs: unassignedCommits.map((commit) => commit.sha),
-      selected: false,
-    }, unassignedCommits, prsByNumber, renderedPrCommitShas, renderedPrNumbers, duplicateNonPrShas)
-    : "";
-  return [
-    currentOptions.length ? renderBaseTreeGroup("Current", currentOptions.map(renderBaseTreeItem).join(""), currentOptions.length) : "",
-    tagOptions.length ? renderBaseTreeGroup("Tags", tagOptions.map(renderBaseTreeItem).join(""), tagOptions.length) : "",
-    branchItems ? renderBaseTreeGroup("Branches", branchItems, overview.branches.length) : "",
-    unassignedItems ? renderBaseTreeGroup("Unassigned", unassignedItems, unassignedCommits.length) : "",
-  ].filter(Boolean).join("");
-}
-
-function renderGroupedBaseTree(options: ReturnType<typeof refOptionsForState>): string {
-  const groups = new Map<string, typeof options>();
-  options.forEach((option) => {
-    const group = groups.get(option.group) ?? [];
-    group.push(option);
-    groups.set(option.group, group);
-  });
-  return Array.from(groups.entries()).map(([group, groupedOptions]) => (
-    renderBaseTreeGroup(group, groupedOptions.map(renderBaseTreeItem).join(""), groupedOptions.length)
-  )).join("");
-}
-
-function renderBaseTreeGroup(label: string, children: string, count: number): string {
-  return `<vscode-tree-item open>
-      ${escapeHtml(label)}
-      <span slot="description">${count}</span>
-      ${children}
-    </vscode-tree-item>`;
-}
-
-function renderBaseTreeBranch(
-  option: { value: string; label: string; group: string; relatedRefs: string[]; selectAllRoot?: boolean; selected: boolean },
-  commits: RepositoryCommit[],
-  prsByNumber: Map<number, RepositoryPullRequest>,
-  renderedPrCommitShas: Set<string>,
-  renderedPrNumbers: Set<number>,
-  duplicateNonPrShas: Set<string>,
-): string {
-  const allPrGroups = groupCommitsByPr(commits, prsByNumber);
-  const hiddenPrCommitShas = new Set(
-    allPrGroups
-      .filter((pr) => !shouldShowPullRequest(pr.pullRequest))
-      .flatMap((pr) => pr.commits.map((commit) => commit.sha)),
-  );
-  const visibleCommits = commits.filter((commit) => !hiddenPrCommitShas.has(commit.sha));
-  const prGroups = allPrGroups
-    .filter((pr) => shouldShowPullRequest(pr.pullRequest))
-    .filter((pr) => !renderedPrNumbers.has(pr.prNumber))
-    .map((pr) => ({
-      ...pr,
-      commits: pr.commits.filter((commit) => !renderedPrCommitShas.has(commit.sha)),
-    }))
-    .filter((pr) => pr.commits.length > 0);
-  prGroups.forEach((pr) => {
-    renderedPrNumbers.add(pr.prNumber);
-    pr.commits.forEach((commit) => renderedPrCommitShas.add(commit.sha));
-  });
-  const prCommitShas = new Set(prGroups.flatMap((pr) => pr.commits.map((commit) => commit.sha)));
-  const prItems = prGroups.map((pr) => {
-    const prRef = pr.commits[0].sha;
-    const refs = pr.commits.map((commit) => commit.sha);
-    const stateLabel = pullRequestStateLabel(pr.pullRequest);
-    const countLabel = pr.commits.length === 1 ? "1 commit" : `${pr.commits.length} commits`;
-    const prOption = {
-      value: prRef,
-      label: `PR #${pr.prNumber}`,
-      group: "Pull requests",
-      relatedRefs: refs,
-      selectAllRoot: true,
-      selected: option.selected && refs.includes(option.value),
-    };
-    return `<vscode-tree-item class="base-tree-item" data-ref="${escapeHtml(prOption.value)}" data-related-refs="${escapeHtml(prOption.relatedRefs.join(","))}" data-release-root="true"${prOption.selected ? " selected" : ""}>
-      <label class="base-tree-row" title="Select PR #${pr.prNumber} and its commits">
-        <input class="base-tree-toggle" type="checkbox" data-ref="${escapeHtml(prOption.value)}">
-        <span>${escapeHtml(prOption.label)}</span>
-      </label>
-      <span slot="description">${escapeHtml(stateLabel ? `${stateLabel} | ${countLabel}` : countLabel)}</span>
-      ${pr.commits.map((commit) => renderBaseTreeCommit(commit, visibleCommits)).join("")}
-    </vscode-tree-item>`;
-  }).join("");
-  const ungroupedCommitItems = visibleCommits
-    .filter((commit) => !prCommitShas.has(commit.sha) && !renderedPrCommitShas.has(commit.sha))
-    .map((commit) => renderBaseTreeCommit(commit, visibleCommits, duplicateNonPrShas.has(commit.sha)))
-    .join("");
-  return `<vscode-tree-item class="base-tree-item" data-ref="${escapeHtml(option.value)}" data-related-refs="${escapeHtml(option.relatedRefs.join(","))}"${option.selected ? " selected" : ""}>
-    <label class="base-tree-row" title="Select branch and reachable commits">
-      <input class="base-tree-toggle" type="checkbox" data-ref="${escapeHtml(option.value)}">
-      <span>${escapeHtml(option.label)}</span>
-    </label>
-    <span slot="description">${visibleCommits.length === 1 ? "1 commit" : `${visibleCommits.length} commits`}</span>
-    ${prItems}
-    ${ungroupedCommitItems}
-  </vscode-tree-item>`;
-}
-
-function renderBaseTreeCommit(
-  commit: { sha: string; subject: string; prNumber?: number | null },
-  commits: { sha: string }[],
-  duplicated = false,
-): string {
-  return renderBaseTreeItem({
-    value: commit.sha,
-    label: `${commit.sha} - ${commit.subject}${duplicated ? " *" : ""}`,
-    group: duplicated ? "shared commit" : "Unreleased commits",
-    relatedRefs: commitAndEarlierRefs(commit.sha, commits),
-    selectAllRoot: commit.prNumber === null,
-    selected: false,
-    duplicated,
-  });
-}
-
-function renderBaseTreeItem(option: { value: string; label: string; group: string; relatedRefs: string[]; selectAllRoot?: boolean; selected: boolean; duplicated?: boolean }): string {
-  const description = option.group === "Current" ? "current" : option.group;
-  const selectAllRoot = option.selectAllRoot ? ` data-release-root="true"` : "";
-  const duplicateAttrs = option.duplicated ? ` data-duplicated="true"` : "";
-  const duplicateClass = option.duplicated ? " duplicated-ref" : "";
-  const title = option.duplicated ? "Select as base ref; this commit is reachable from multiple branches" : "Select as base ref";
-  return `<vscode-tree-item class="base-tree-item${duplicateClass}" data-ref="${escapeHtml(option.value)}" data-related-refs="${escapeHtml(option.relatedRefs.join(","))}"${selectAllRoot}${duplicateAttrs}${option.selected ? " selected" : ""}>
-    <label class="base-tree-row" title="${escapeHtml(title)}">
-      <input class="base-tree-toggle" type="checkbox" data-ref="${escapeHtml(option.value)}">
-      <span>${escapeHtml(option.label)}</span>
-    </label>
-    <span slot="description">${escapeHtml(description)}</span>
-  </vscode-tree-item>`;
-}
-
-function commitsForRefs<T extends { sha: string }>(refs: string[], commits: T[]): T[] {
-  const refSet = new Set(refs);
-  return commits.filter((commit) => refSet.has(commit.sha));
-}
-
-function duplicatedNonPrCommitShas(
-  branchCommitRefs: string[][],
-  commits: { sha: string; prNumber: number | null }[],
-): Set<string> {
-  const nonPrShas = new Set(commits.filter((commit) => commit.prNumber === null).map((commit) => commit.sha));
-  const counts = new Map<string, number>();
-  branchCommitRefs.forEach((refs) => {
-    const branchRefs = new Set(refs);
-    branchRefs.forEach((ref) => {
-      if (nonPrShas.has(ref)) {
-        counts.set(ref, (counts.get(ref) ?? 0) + 1);
-      }
-    });
-  });
-  return new Set(Array.from(counts.entries()).filter(([, count]) => count > 1).map(([sha]) => sha));
-}
-
 function releaseRefOptions(
   overview: RepositoryOverview | undefined,
   slot: "base" | "head",
 ): { value: string; label: string; group: string; relatedRefs: string[]; selectAllRoot?: boolean }[] {
   const options: { value: string; label: string; group: string; relatedRefs: string[]; selectAllRoot?: boolean }[] = [];
   if (slot === "head") {
-    options.push({ value: "HEAD", label: "HEAD", group: "Heads", relatedRefs: ["HEAD"] });
+    options.push({ value: "HEAD", label: "HEAD", group: "Current commit", relatedRefs: ["HEAD"] });
   }
   if (!overview) {
     if (slot === "base") {
-      options.push({ value: "HEAD~10", label: "HEAD~10", group: "Base refs", relatedRefs: ["HEAD~10"] });
+      options.push({ value: "HEAD~10", label: "10 commits back", group: "Selected", relatedRefs: ["HEAD~10"] });
     }
     return options;
   }
@@ -1061,13 +1198,13 @@ function releaseRefOptions(
   if (slot === "base") {
     options.push(...overview.tags.map((tag) => ({
       value: tag.name,
-      label: tag.detail ? `${tag.name} - ${tag.detail}` : tag.name,
+      label: tag.name,
       group: "Tags",
       relatedRefs: [tag.name],
     })));
     options.push(...groupCommitsByPr(unreleasedCommits, prsByNumber).filter((pr) => shouldShowPullRequest(pr.pullRequest)).map((pr) => ({
       value: pr.commits[0].sha,
-      label: `PR #${pr.prNumber} - ${pr.commits.length === 1 ? pr.commits[0].subject : `${pr.commits.length} commit(s)`}`,
+      label: `PR #${pr.prNumber} (${pr.commits.length === 1 ? pr.commits[0].subject : `${pr.commits.length} commits`})`,
       group: "Pull requests",
       relatedRefs: pr.commits.map((commit) => commit.sha),
       selectAllRoot: true,
@@ -1075,8 +1212,8 @@ function releaseRefOptions(
   }
   options.push(...overview.branches.map((branch) => ({
     value: branch.name,
-    label: branch.detail ? `${branch.name} - ${branch.detail}` : branch.name,
-    group: slot === "head" ? "Branches / heads" : "Branches",
+    label: branch.name,
+    group: "Branches",
     relatedRefs: [
       branch.name,
       ...commitAndEarlierRefs(branch.detail ?? "", unreleasedCommits),
@@ -1084,8 +1221,8 @@ function releaseRefOptions(
   })));
   options.push(...unreleasedCommits.map((commit) => ({
     value: commit.sha,
-    label: `${commit.sha} - ${commit.subject}`,
-    group: "Unreleased commits",
+    label: `${commit.sha.slice(0, 7)} ${commit.subject}`,
+    group: "Commits",
     relatedRefs: commitAndEarlierRefs(commit.sha, unreleasedCommits),
     selectAllRoot: commit.prNumber === null,
   })));
@@ -1103,75 +1240,6 @@ function dedupeRefOptions(
     seen.add(option.value);
     return true;
   });
-}
-
-function renderModelPanel(state: ReleaseControlRenderState): string {
-  const modelPrivacy = state.modelSettings.modelPrivacy ?? "metadata-only";
-  const allowRemotePatches = state.modelSettings.allowRemotePatches ?? false;
-  return `<details class="section tree-section model-panel">
-    <summary class="section-title">${renderIcon("intent")}<span>INTENT INFERENCE</span><small>${escapeHtml(state.modelSettings.provider)}</small></summary>
-    <button class="model" data-action="changeModel" title="${escapeHtml(modelDetail(state.modelSettings))}">
-      <span>${escapeHtml(state.modelSettings.provider)}</span>
-      <small>${escapeHtml(`${state.modelSettings.provider === "ollama" ? state.modelSettings.model : `fanout ${state.modelSettings.maxModelItems}`} | service ${state.modelSettings.serviceMode}`)}</small>
-    </button>
-    <div class="tone-row">
-      ${["release-note", "concise", "technical", "customer-facing"].map((tone) => `<button class="${state.modelSettings.suggestionTone === tone ? "selected" : ""}" data-action="setTone" data-tone="${tone}">${escapeHtml(tone)}</button>`).join("")}
-    </div>
-    <button class="telemetry-toggle" data-action="togglePromptPayloads">
-      <span>Prompt payloads</span>
-      <small>${state.modelSettings.includePromptPayloads ? "On" : "Off"}</small>
-    </button>
-    <button class="telemetry-toggle" data-action="changeModel" title="${escapeHtml(modelDetail(state.modelSettings))}">
-      <span>Privacy mode</span>
-      <small>${escapeHtml(modelPrivacy)}</small>
-    </button>
-    <button class="telemetry-toggle" data-action="changeModel" title="${escapeHtml(modelDetail(state.modelSettings))}">
-      <span>Remote patches</span>
-      <small>${allowRemotePatches ? "Allowed" : "Blocked"}</small>
-    </button>
-    <button class="telemetry-toggle" data-action="toggleReasoningPayloads">
-      <span>Reasoning payloads</span>
-      <small>${state.modelSettings.includeReasoningPayloads ? "On" : "Off"}</small>
-    </button>
-    <button class="telemetry-toggle" data-action="togglePayloadRedaction">
-      <span>Payload redaction</span>
-      <small>${state.modelSettings.redactPayloads ? "On" : "Off"}</small>
-    </button>
-    <button class="telemetry-toggle" data-action="clearSuggestionCache">
-      <span>Suggestion cache</span>
-      <small>Clear</small>
-    </button>
-    <button class="telemetry-toggle" data-action="diagnoseOllama">
-      <span>Model health</span>
-      <small>Run</small>
-    </button>
-    <button class="telemetry-toggle" data-action="warmupOllama">
-      <span>Warm model</span>
-      <small>Run</small>
-    </button>
-    ${renderMcpServerControl(state.mcpServerStatus)}
-    ${renderOllamaDoctor(state.ollamaDoctor)}
-  </details>`;
-}
-
-function renderMcpServerControl(status: McpServerStatus | undefined): string {
-  const effective = status ?? {
-    state: "not-running",
-    label: "Not running",
-    detail: "No Verlato MCP server has been started from this window.",
-    command: "verlato serve",
-    configPath: ".vscode/mcp.json",
-  };
-  const actionLabel = effective.state === "running" || effective.state === "starting" ? "Show" : "Start";
-  const command = effective.command ? `<small>${escapeHtml(effective.command)}</small>` : "";
-  return `<div class="mcp-status ${escapeHtml(effective.state)}" title="${escapeHtml(effective.detail)}">
-      <div><strong>MCP server</strong><span>${escapeHtml(effective.label)}</span></div>
-      ${command}
-      <button class="telemetry-toggle mcp-action" data-action="startMcpServer">
-        <span>${effective.state === "running" ? "Server terminal" : "Server"}</span>
-        <small>${actionLabel}</small>
-      </button>
-    </div>`;
 }
 
 function modelBadgeLabel(settings: ModelSettings): string {
@@ -1328,46 +1396,6 @@ function formatRuntimeExpiry(value: unknown): string {
   }
   const seconds = Math.round((timestamp - Date.now()) / 1000);
   return seconds <= 0 ? "expired" : `in ${formatCacheAge(seconds)}`;
-}
-
-function renderSuggestions(preview: DraftSuggestionPreview | undefined, modelBusy = false): string {
-  if (!preview || !preview.items.length) {
-    return "";
-  }
-  return `<section class="sub-panel suggestions">
-    <div class="section-title">${renderIcon("intent")}<span>INTENT INFERENCE</span><button class="inline-action model-action" data-action="regenerateAll"${modelBusy ? " disabled" : ""}>Regenerate</button></div>
-    ${renderOllamaQueueWarning(preview)}
-    ${renderSuggestionBatching(preview)}
-    ${renderAiRunDetails(preview)}
-    ${renderAdaptiveRecommendations(preview.adaptive_recommendations)}
-    ${preview.items.map((item) => `<article class="suggestion">
-      <div class="item-head">
-        <span class="name">${escapeHtml(item.title)}</span>
-        <span class="badge">${escapeHtml(item.provider)}</span>
-        ${item.tone ? `<span class="badge">${escapeHtml(item.tone)}</span>` : ""}
-        ${renderSuggestionCacheBadge(item)}
-        ${renderSuggestionProvisionalBadge(item)}
-      </div>
-      ${renderSuggestionDiagnostics(item)}
-      ${renderItemAiDetails(item)}
-      ${renderSuggestionComparison(item)}
-      ${renderProviderReasoning(item)}
-      ${renderSuggestionEvidence(item)}
-      <div class="variants">
-        ${item.suggestions.map((suggestion, index) => `<button class="variant" data-action="applySuggestion" data-item="${escapeHtml(item.item_id)}" data-index="${index}">
-          <span>${escapeHtml(suggestion)}</span>
-          ${renderSimilarity(item, suggestion)}
-        </button>`).join("")}
-      </div>
-      ${renderRejectedSuggestions(item)}
-      <div class="suggestion-actions">
-        <button class="model-action" data-action="regenerateSuggestion" data-item="${escapeHtml(item.item_id)}"${modelBusy ? " disabled" : ""}>Regenerate</button>
-        <button class="skip" data-action="skipSuggestion" data-item="${escapeHtml(item.item_id)}">Skip</button>
-        <button data-action="feedbackPositive" data-item="${escapeHtml(item.item_id)}">Useful</button>
-        <button data-action="feedbackNegative" data-item="${escapeHtml(item.item_id)}">Not useful</button>
-      </div>
-    </article>`).join("")}
-  </section>`;
 }
 
 function renderOllamaQueueWarning(preview: DraftSuggestionPreview): string {
@@ -1591,84 +1619,6 @@ function formatCompactCount(value: number): string {
   return `${(value / 1000).toFixed(value < 10000 ? 1 : 0)}k`;
 }
 
-function renderReleasesPanel(state: ReleaseReleasesRenderState, modelBusy = false): string {
-  const released = state.overview?.releases ?? [];
-  const releaseCount = released.length + 1;
-  return `<details class="section tree-section releases-panel" id="releases-panel" open>
-    <summary class="section-title">${renderIcon("document")}<span>RELEASE NOTES</span><small>${releaseCount}</small></summary>
-    ${renderUnreleasedRelease(state.document, state.suggestions, state.overview, modelBusy)}
-    ${renderReleasedReleases(state.overview)}
-  </details>`;
-}
-
-function renderUnreleasedRelease(
-  document: DraftDocument | undefined,
-  suggestions: DraftSuggestionPreview | undefined,
-  overview: RepositoryOverview | undefined,
-  modelBusy = false,
-): string {
-  const version = document?.version ?? "Unreleased";
-  const items = document?.sections.flatMap((section) => section.items) ?? [];
-  const renderedItems = items.filter((item) => !item.hidden);
-  const hiddenItems = items.length - renderedItems.length;
-  const commits = overview?.commits.filter((commit) => commit.release === null) ?? [];
-  const commitsBySha = commitLookup(overview);
-  const draftCommitCount = countDraftCommits(document);
-  const suggestionCount = suggestions?.items.reduce((sum, item) => sum + item.suggestions.length, 0) ?? 0;
-  const hiddenDetail = hiddenItems ? ` | ${hiddenItems} hidden` : "";
-  return `<details class="release-card" open data-release-state="unreleased">
-    <summary>
-      <span>${escapeHtml(version)}</span>
-      <small>${draftCommitCount} draft commit(s) -> ${items.length} changeset(s) -> ${renderedItems.length} release note(s)${hiddenDetail} | ${suggestionCount} suggestion(s)</small>
-    </summary>
-    <div class="sub-panel release-note-panel">
-      <div class="sub-panel-title">${renderIcon("document")}<span>Release note</span></div>
-      ${renderDraftReleaseNote(document)}
-    </div>
-    ${renderSuggestions(suggestions, modelBusy)}
-    <div class="sub-panel">
-      <div class="sub-panel-title">${renderIcon("diff")}<span>Changesets</span></div>
-      ${renderedItems.length ? renderedItems.map((item) => renderReleaseDraftRow(item, commitsBySha)).join("") : renderEmptyState("diff", "No changes to analyze", "Nothing to report.")}
-    </div>
-    ${renderReleaseCommits(commits, "Unreleased commits")}
-  </details>`;
-}
-
-function renderReleasedReleases(overview: RepositoryOverview | undefined): string {
-  if (!overview) {
-    return `<div class="sub-panel">${renderEmptyState("terminal", "No activity yet", "Analyze repository to load released versions and commits.")}</div>`;
-  }
-  if (!overview.releases.length) {
-    return `<div class="sub-panel">${renderEmptyState("document", "No release notes yet", "No published release associations were found in local Verlato state.")}</div>`;
-  }
-  return overview.releases.map((release) => {
-    const commits = overview.commits.filter((commit) => commit.release === release.version);
-    return `<details class="release-card" data-release-state="released">
-      <summary>
-        <span>${escapeHtml(release.version)}</span>
-        <small>${release.itemCount} release-note item(s) | ${commits.length} commit(s)</small>
-      </summary>
-      <div class="sub-panel release-note-panel">
-        <div class="sub-panel-title">${renderIcon("document")}<span>Release note</span></div>
-        ${renderPublishedReleaseNotes(release.items ?? [])}
-      </div>
-      ${renderReleaseCommits(commits, "Commits in release")}
-    </details>`;
-  }).join("");
-}
-
-function renderDraftReleaseNote(document: DraftDocument | undefined): string {
-  const rendered = document?.rendered["github-release"] ?? document?.rendered.changelog;
-  if (rendered?.trim()) {
-    return `<pre class="release-note" tabindex="0" data-scroll-key="release-note-unreleased">${escapeHtml(rendered.trim())}</pre>`;
-  }
-  const items = document?.sections.flatMap((section) => section.items).filter((item) => !item.hidden) ?? [];
-  if (!items.length) {
-    return renderEmptyState("document", "No release notes yet", "Generate release notes from the selected diffs.");
-  }
-  return `<div class="release-note-list">${items.map((item) => `<p><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.summary)}</span></p>`).join("")}</div>`;
-}
-
 const SEMANTIC_VERDICT_LABELS: Record<string, string> = {
   "style-only": "style only",
   "refactor-only": "refactor only",
@@ -1736,9 +1686,9 @@ export function renderSemanticEvidence(item: DraftItem): string {
     `${change.symbol_name}: ${change.old_file} -> ${change.new_file}`,
   );
   const verdict = SEMANTIC_VERDICT_LABELS[String(semantic.verdict)] ?? String(semantic.verdict);
-  const scope = `${semantic.files_reviewed} file(s)${semantic.languages?.length ? ` | ${semantic.languages.slice(0, 4).join(", ")}` : ""}`;
+  const scope = `${plural(semantic.files_reviewed, "file")}${semantic.languages?.length ? `, ${semantic.languages.slice(0, 4).join(", ")}` : ""}`;
   return `<details class="semantic-evidence${alerts.length ? " has-alerts" : ""}">
-    <summary>Semantic review <span>${escapeHtml(verdict)} | ${escapeHtml(scope)}</span></summary>
+    <summary>What changed <span>${escapeHtml(verdict)}, ${escapeHtml(scope)}</span></summary>
     ${counts ? `<div class="semantic-counts">${counts}</div>` : ""}
     ${alerts.map((alert) => `<div class="semantic-alert">${renderIcon("warning")}<span>${escapeHtml(alert)}</span></div>`).join("")}
     ${renderSemanticSymbolRow("Added", semantic.added_symbols)}
@@ -1748,22 +1698,8 @@ export function renderSemanticEvidence(item: DraftItem): string {
     ${renderSemanticSymbolRow("Optional params", semantic.extended_signatures)}
     ${renderSemanticSymbolRow("Cross-file", crossFile)}
     ${semantic.style_only_files?.length ? `<div class="semantic-files">Style-only: ${escapeHtml(semantic.style_only_files.slice(0, 5).join(", "))}</div>` : ""}
-    <small class="semantic-engine">IntentumDiff ${escapeHtml(semantic.engine_version || "")}${semantic.complete ? "" : " | partial review"}</small>
+    <small class="semantic-engine">Reviewed by IntentumDiff ${escapeHtml(semantic.engine_version || "")}${semantic.complete ? "" : " (partial review)"}</small>
   </details>`;
-}
-
-function renderReleaseDraftRow(item: DraftItem, commitsBySha: Map<string, RepositoryCommit> = new Map()): string {
-  const suggestionSource = item.summary_source === "model-suggestion" || item.summary_provenance?.source === "model-suggestion"
-    ? "model suggestion"
-    : item.summary_source ?? "draft";
-  const commitCount = item.commit_shas?.length ?? 0;
-  return `<div class="release-row">
-    <div class="release-row-main">
-      <span>${escapeHtml(item.title)}</span>
-      <small>${commitCount} commit(s) in changeset | ${escapeHtml(item.status)} | ${escapeHtml(suggestionSource)}${item.semantic ? ` | ${escapeHtml(SEMANTIC_VERDICT_LABELS[String(item.semantic.verdict)] ?? String(item.semantic.verdict))}` : ""}</small>
-    </div>
-    ${renderChangesetCommits(item, commitsBySha)}
-  </div>`;
 }
 
 function renderChangesetCommits(
@@ -1775,26 +1711,26 @@ function renderChangesetCommits(
 ): string {
   const shas = item.commit_shas ?? [];
   if (!shas.length) {
-    return `<div class="changeset-commits empty">No commits mapped to this changeset.</div>`;
+    return `<div class="changeset-commits empty">No commits are linked to this change.</div>`;
   }
   const visibleShas = shas.slice(0, 50);
   const hiddenCount = shas.length - visibleShas.length;
   const reason = changesetGroupingReason(item);
   const derivedBySha = derivedConventionalBySha(item);
-  return `<details class="changeset-commits"${shas.length > 1 ? " open" : ""}>
-    <summary>Changeset commits <span>${shas.length}</span></summary>
+  return `<details class="changeset-commits">
+    <summary>Commits <span>${shas.length}</span></summary>
     <div class="changeset-reason">${escapeHtml(reason)}</div>
     <ol>
       ${visibleShas.map((sha) => {
         const commit = commitForSha(commitsBySha, sha);
-        const subject = commit?.subject ?? "Commit message not loaded in repository overview.";
-        const prLabel = commit?.prNumber ? `PR #${commit.prNumber}` : "No PR";
+        const subject = commit?.subject ?? "Commit message not loaded yet. Refresh to load it.";
+        const fullSha = escapeHtml(commit?.sha ?? sha);
         const derived = derivedBySha.get(sha);
         const conventionalDraft = conventionalDraftForSha(conventionalCommits, sha);
         const conventionalError = conventionalErrorForSha(conventionalCommitErrors, sha);
         return `<li>
-          <button class="commit-ref" data-action="useBase" data-ref="${escapeHtml(commit?.sha ?? sha)}" title="Use ${escapeHtml(sha.slice(0, 12))} as base ref">
-            <code>${escapeHtml(sha.slice(0, 12))}</code>
+          <button class="commit-ref" data-action="openCommit" data-sha="${fullSha}" title="Open this commit">
+            <code>${escapeHtml(sha.slice(0, 7))}</code>
           </button>
           <div class="commit-message" title="${escapeHtml(subject)}">
             <span>${escapeHtml(subject)}</span>
@@ -1802,13 +1738,20 @@ function renderChangesetCommits(
             ${conventionalDraft ? renderConventionalCommitDraft(conventionalDraft) : ""}
             ${conventionalError ? renderConventionalCommitError(conventionalError) : ""}
           </div>
-          <small>${escapeHtml(prLabel)}</small>
-          <button class="commit-generate" data-action="inferConventionalCommit" data-sha="${escapeHtml(commit?.sha ?? sha)}"${modelBusy ? " disabled" : ""} title="Infer a Conventional Commits message for this commit">Infer commit</button>
-          <button class="commit-head" data-action="useHead" data-ref="${escapeHtml(commit?.sha ?? sha)}" title="Use as head ref">HEAD</button>
+          <small>${commit?.prNumber ? escapeHtml(`PR #${commit.prNumber}`) : ""}</small>
+          <details class="menu">
+            <summary title="More actions for this commit" aria-label="More actions for commit ${escapeHtml(sha.slice(0, 7))}">${renderIcon("more")}</summary>
+            <div class="menu-list">
+              <button class="commit-generate model-action" data-action="inferConventionalCommit" data-sha="${fullSha}"${modelBusy ? " disabled" : ""} title="Write a Conventional Commits message from this commit's diff and copy it">Suggest a commit message</button>
+              <hr>
+              <button data-action="useBase" data-ref="${fullSha}" title="Draft notes for everything after this commit">Start the range after this commit</button>
+              <button class="commit-head" data-action="useHead" data-ref="${fullSha}" title="Draft notes for everything up to this commit">End the range at this commit</button>
+            </div>
+          </details>
         </li>`;
       }).join("")}
     </ol>
-    ${hiddenCount > 0 ? `<small>${hiddenCount} more commit(s) in this changeset.</small>` : ""}
+    ${hiddenCount > 0 ? `<small>${hiddenCount} more commit(s) in this change.</small>` : ""}
   </details>`;
 }
 
@@ -1883,17 +1826,17 @@ function changesetGroupingReason(item: DraftItem): string {
     return item.grouping_reason.trim();
   }
   if (item.pr_number) {
-    return `Grouped by PR #${item.pr_number}.`;
+    return `Grouped because they belong to pull request #${item.pr_number}.`;
   }
   if ((item.commit_shas?.length ?? 0) > 1) {
-    return "Grouped because the commits share an explicit non-PR conventional commit scope.";
+    return "Grouped because these commits share a Conventional Commits scope.";
   }
-  return "Single-commit changeset.";
+  return "One commit, so it stands on its own.";
 }
 
 function renderPublishedReleaseNotes(items: { id: string; title: string; summary: string; status?: string; source?: string }[]): string {
   if (!items.length) {
-    return renderEmptyState("document", "No release notes yet", "Nothing to report.");
+    return renderEmptyState("document", "No notes recorded", "This release has no notes saved with it.");
   }
   return `<div class="release-note-list">${items.map((item) => `<p>
     <strong>${escapeHtml(item.title)}</strong>
@@ -1903,16 +1846,20 @@ function renderPublishedReleaseNotes(items: { id: string; title: string; summary
 }
 
 function renderReleaseCommits(commits: { sha: string; subject: string; prNumber: number | null }[], title: string): string {
-  return `<div class="sub-panel">
-    <div class="sub-panel-title">${renderIcon("branch")}<span>${escapeHtml(title)}</span><small>${commits.length}</small></div>
-    ${commits.length ? commits.slice(0, 12).map((commit) => `<div class="source-row release-commit">
-      <button class="source-main" data-action="useBase" data-ref="${escapeHtml(commit.sha)}" title="Use as base ref">
-        <span>${escapeHtml(commit.prNumber ? `PR #${commit.prNumber}` : commit.sha)}</span>
+  if (!commits.length) {
+    return "";
+  }
+  return `<details class="sub-panel">
+    <summary>${escapeHtml(title)}<span>${commits.length}</span></summary>
+    ${commits.slice(0, 12).map((commit) => `<div class="source-row release-commit">
+      <button class="source-main" data-action="useBase" data-ref="${escapeHtml(commit.sha)}" title="Draft notes for everything after this commit">
+        <span>${escapeHtml(commit.prNumber ? `PR #${commit.prNumber}` : commit.sha.slice(0, 7))}</span>
         <small>${escapeHtml(commit.subject)}</small>
       </button>
-      <button class="source-slot" data-action="useHead" data-ref="${escapeHtml(commit.sha)}" title="Use as head ref">HEAD</button>
-    </div>`).join("") : renderEmptyState("branch", "No commits mapped", "Nothing to report.")}
-  </div>`;
+      <button class="source-slot" data-action="useHead" data-ref="${escapeHtml(commit.sha)}" title="Draft notes for everything up to this commit">End here</button>
+    </div>`).join("")}
+    ${commits.length > 12 ? `<small>${commits.length - 12} more in the Repository view.</small>` : ""}
+  </details>`;
 }
 
 function renderSuggestionComparison(item: DraftSuggestionItem): string {
@@ -2401,10 +2348,6 @@ function countDraftCommits(document: DraftDocument | undefined): number {
   return shas.size;
 }
 
-function countHiddenItems(document: DraftDocument | undefined): number {
-  return document?.sections.reduce((sum, section) => sum + section.items.filter((item) => item.hidden).length, 0) ?? 0;
-}
-
 function commitLookup(overview: RepositoryOverview | undefined): Map<string, RepositoryCommit> {
   const lookup = new Map<string, RepositoryCommit>();
   (overview?.commits ?? []).forEach((commit) => lookup.set(commit.sha, commit));
@@ -2414,130 +2357,6 @@ function commitLookup(overview: RepositoryOverview | undefined): Map<string, Rep
 function commitForSha(commitsBySha: Map<string, RepositoryCommit>, sha: string): RepositoryCommit | undefined {
   return commitsBySha.get(sha)
     ?? Array.from(commitsBySha.entries()).find(([candidate]) => candidate.startsWith(sha) || sha.startsWith(candidate))?.[1];
-}
-
-function renderNotice(state: ReleaseControlRenderState): string {
-  if (state.errorMessage) {
-    return `<div class="notice error">${renderIcon("warning")}<span>${escapeHtml(state.errorMessage)}</span></div>`;
-  }
-  if (state.busy) {
-    const progress = activeOperationProgress(state);
-    if (progress) {
-      return "";
-    }
-    return "";
-  }
-  if (state.statusMessage) {
-    return `<div class="notice">${renderIcon("document")}<span>${escapeHtml(state.statusMessage)}</span></div>`;
-  }
-  return "";
-}
-
-function renderSection(
-  section: { title: string; items: DraftItem[] },
-  modelBusy = false,
-  commitsBySha: Map<string, RepositoryCommit> = new Map(),
-  conventionalCommits: Record<string, ConventionalCommitDraft> | undefined = undefined,
-  conventionalCommitErrors: Record<string, string> | undefined = undefined,
-): string {
-  return `<details open>
-    <summary>${escapeHtml(section.title)} <span>${section.items.length} changeset(s)</span></summary>
-    ${section.items.map((item) => renderItem(item, modelBusy, commitsBySha, conventionalCommits, conventionalCommitErrors)).join("")}
-  </details>`;
-}
-
-function renderItem(
-  item: DraftItem,
-  modelBusy = false,
-  commitsBySha: Map<string, RepositoryCommit> = new Map(),
-  conventionalCommits: Record<string, ConventionalCommitDraft> | undefined = undefined,
-  conventionalCommitErrors: Record<string, string> | undefined = undefined,
-): string {
-  const pr = item.pr_number ? `#${item.pr_number}` : item.commit_shas?.[0]?.slice(0, 7) ?? "change";
-  const commitCount = item.commit_shas?.length ?? 0;
-  const hiddenClass = item.hidden ? " hidden" : "";
-  const visibility = item.hidden ? "hidden" : "visible";
-  const hiddenNotice = item.hidden ? `<div class="hidden-notice">${renderIcon("warning")}<span>Hidden by saved review state; it will not render until unhidden.</span></div>` : "";
-  const visibilityButton = item.hidden
-    ? `<button data-action="unhide" data-item="${escapeHtml(item.id)}">Unhide</button>`
-    : `<button data-action="hide" data-item="${escapeHtml(item.id)}">Hide</button>`;
-  return `<article class="item${hiddenClass}" data-visibility="${visibility}">
-    <div class="item-head">
-      <span class="name">${escapeHtml(item.title)}</span>
-      <button class="icon mini" data-action="suggest" data-item="${escapeHtml(item.id)}" title="Infer intent for this diff" aria-label="Infer intent for this diff">${renderIcon("intent")}</button>
-      ${renderSemanticVerdictBadge(item.semantic)}
-      <span class="badge ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span>
-    </div>
-    <p>${escapeHtml(item.summary)}</p>
-    ${hiddenNotice}
-    <div class="item-meta">${escapeHtml(pr)} | ${commitCount} commit(s) in changeset | ${escapeHtml(item.area)} | ${escapeHtml(item.semver)} | ${item.confidence.toFixed(2)}</div>
-    ${renderSemanticEvidence(item)}
-    ${renderChangesetCommits(item, commitsBySha, conventionalCommits, conventionalCommitErrors, modelBusy)}
-    <div class="actions">
-      <button data-action="ready" data-item="${escapeHtml(item.id)}">Ready</button>
-      <button data-action="accept" data-item="${escapeHtml(item.id)}">Accept</button>
-      <button data-action="prompt" data-item="${escapeHtml(item.id)}">Prompt</button>
-      ${visibilityButton}
-    </div>
-  </article>`;
-}
-
-function renderSources(overview: RepositoryOverview | undefined): string {
-  if (!overview) {
-    return renderEmptyState("branch", "No sources loaded", "Analyze repository to load PRs, tags, branches, commits, and release associations.");
-  }
-  const prsByNumber = pullRequestsByNumber(overview);
-  const unreleasedCommits = visibleCommitsForPullRequestState(
-    overview.commits.filter((commit) => commit.release === null),
-    prsByNumber,
-  );
-  const prs = groupCommitsByPr(unreleasedCommits, prsByNumber).filter((pr) => shouldShowPullRequest(pr.pullRequest)).slice(0, 6);
-  const tags = overview.tags.slice(0, 6).map((tag) => ({ label: tag.name, ref: tag.name, detail: tag.detail ?? "tag" }));
-  const branches = overview.branches.slice(0, 5).map((branch) => ({
-    label: branch.name,
-    ref: branch.name,
-    detail: branch.detail ?? "branch",
-    relatedRefs: [
-      branch.name,
-      ...commitAndEarlierRefs(branch.detail ?? "", unreleasedCommits),
-    ],
-    unselectRefs: [
-      branch.name,
-      ...commitAndLaterRefs(branch.detail ?? "", unreleasedCommits),
-    ],
-  }));
-  const commits = unreleasedCommits.slice(0, 8).map((commit) => ({
-    label: commit.sha,
-    ref: commit.sha,
-    detail: commit.subject,
-    relatedRefs: commitAndEarlierRefs(commit.sha, unreleasedCommits),
-    unselectRefs: commitAndLaterRefs(commit.sha, unreleasedCommits),
-  }));
-  const groups = [
-    renderPrSourceGroup("PRs From Commits", prs, unreleasedCommits),
-    renderSourceGroup("Tags", tags),
-    renderSourceGroup("Branches", branches),
-    renderSourceGroup("Recent Commits", commits),
-  ].filter(Boolean);
-  if (!groups.length) {
-    return renderEmptyState("branch", "No sources found", "Nothing to report.");
-  }
-  return `<details class="source-dropdown" id="source-picker">
-    <summary>
-      <span id="source-picker-label">Select sources</span>
-      <small id="source-picker-count">0 selected</small>
-    </summary>
-    <div class="source-dropdown-menu">
-      <div class="source-table-head" aria-hidden="true">
-        <span></span>
-        <span>Ref</span>
-        <span>Detail</span>
-        <span></span>
-      </div>
-      ${groups.join("")}
-      <button class="inline-action source-done" data-action="closeSources">Done</button>
-    </div>
-  </details>`;
 }
 
 function pullRequestsByNumber(overview: RepositoryOverview): Map<number, RepositoryPullRequest> {
@@ -2550,19 +2369,6 @@ function shouldShowPullRequest(pr: RepositoryPullRequest | undefined): boolean {
 
 function visibleCommitsForPullRequestState(commits: RepositoryCommit[], prsByNumber: Map<number, RepositoryPullRequest>): RepositoryCommit[] {
   return commits.filter((commit) => commit.prNumber === null || shouldShowPullRequest(prsByNumber.get(commit.prNumber)));
-}
-
-function pullRequestStateLabel(pr: RepositoryPullRequest | undefined): string {
-  if (!pr) {
-    return "";
-  }
-  if (pr.state === "OPEN") {
-    return "Open";
-  }
-  if (pr.state === "MERGED" || pr.mergedAt) {
-    return "Merged";
-  }
-  return "";
 }
 
 function groupCommitsByPr(
@@ -2581,44 +2387,6 @@ function groupCommitsByPr(
   return Array.from(groups.values());
 }
 
-function renderPrSourceGroup(
-  title: string,
-  prs: { prNumber: number; commits: RepositoryCommit[]; pullRequest?: RepositoryPullRequest }[],
-  unreleasedCommits: { sha: string }[],
-): string {
-  if (!prs.length) {
-    return "";
-  }
-  const kind = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return `<details class="source-group" open>
-    <summary data-source-kind="${escapeHtml(kind)}">${escapeHtml(title)} <span>${prs.length}</span></summary>
-    ${prs.map((pr) => {
-      const refs = commitAndEarlierRefs(pr.commits[0].sha, unreleasedCommits).join(",");
-      const unselectRefs = commitAndLaterRefs(pr.commits[0].sha, unreleasedCommits).join(",");
-      const countLabel = pr.commits.length === 1 ? "1 commit" : `${pr.commits.length} commits`;
-      const stateLabel = pullRequestStateLabel(pr.pullRequest);
-      const detail = stateLabel ? `${stateLabel} | ${countLabel}` : (pr.commits.length === 1 ? pr.commits[0].subject : countLabel);
-      return `<div class="source-row pr-row" data-ref="${escapeHtml(pr.commits[0].sha)}">
-        <label class="source-main source-check" title="Select PR #${pr.prNumber} and all commits in it">
-          <input class="pr-toggle" type="checkbox" data-ref="${escapeHtml(pr.commits[0].sha)}" data-refs="${escapeHtml(refs)}" data-unselect-refs="${escapeHtml(unselectRefs)}">
-          <span>${escapeHtml(`PR #${pr.prNumber}`)}</span>
-          <small>${escapeHtml(detail)} <span class="source-state"></span></small>
-        </label>
-        <button class="source-slot" data-action="useHead" data-ref="${escapeHtml(pr.commits[0].sha)}" title="Use PR tip as head ref">HEAD</button>
-      </div>
-      <div class="pr-commits">
-        ${pr.commits.map((commit) => renderSourceRow({
-          label: commit.sha,
-          ref: commit.sha,
-          detail: commit.release ? `released in ${commit.release}` : commit.subject,
-          relatedRefs: commitAndEarlierRefs(commit.sha, unreleasedCommits),
-          unselectRefs: commitAndLaterRefs(commit.sha, unreleasedCommits),
-        })).join("")}
-      </div>`;
-    }).join("")}
-  </details>`;
-}
-
 function commitAndEarlierRefs(
   ref: string,
   commits: { sha: string }[],
@@ -2630,1408 +2398,10 @@ function commitAndEarlierRefs(
   return commits.slice(index).map((commit) => commit.sha);
 }
 
-function commitAndLaterRefs(
-  ref: string,
-  commits: { sha: string }[],
-): string[] {
-  const index = commits.findIndex((commit) => commit.sha === ref || commit.sha.startsWith(ref));
-  if (index < 0) {
-    return [];
-  }
-  return commits.slice(0, index + 1).map((commit) => commit.sha);
-}
-
-function renderSourceGroup(title: string, refs: { label: string; ref: string; detail: string; relatedRefs?: string[]; unselectRefs?: string[] }[]): string {
-  if (!refs.length) {
-    return "";
-  }
-  const kind = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return `<details class="source-group" open>
-    <summary data-source-kind="${escapeHtml(kind)}">${escapeHtml(title)} <span>${refs.length}</span></summary>
-    ${refs.map(renderSourceRow).join("")}
-  </details>`;
-}
-
-function renderSourceRow(ref: { label: string; ref: string; detail: string; relatedRefs?: string[]; unselectRefs?: string[] }): string {
-  const relatedRefs = ref.relatedRefs?.length ? ref.relatedRefs : [ref.ref];
-  const unselectRefs = ref.unselectRefs?.length ? ref.unselectRefs : relatedRefs;
-  return `<div class="source-row" data-ref="${escapeHtml(ref.ref)}">
-    <label class="source-main source-check" title="Select as base ref">
-      <input class="source-toggle" type="checkbox" data-ref="${escapeHtml(ref.ref)}" data-refs="${escapeHtml(relatedRefs.join(","))}" data-unselect-refs="${escapeHtml(unselectRefs.join(","))}">
-      <span>${escapeHtml(ref.label)}</span>
-      <small>${escapeHtml(ref.detail)} <span class="source-state"></span></small>
-    </label>
-    <button class="source-slot" data-action="useHead" data-ref="${escapeHtml(ref.ref)}" title="Use as head ref">HEAD</button>
-  </div>`;
-}
-
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
-}
-
-function styles(): string {
-  return `
-    * { box-sizing: border-box; }
-    body {
-      --verlato-bg: #020912;
-      --verlato-panel: #08111d;
-      --verlato-green: #22c55e;
-      --verlato-blue: #3b82f6;
-      --verlato-red: #ef4444;
-      --verlato-purple: #8b5cf6;
-      --verlato-neutral: #9ca3af;
-      --verlato-text: #e5e7eb;
-      --verlato-border: rgba(156, 163, 175, .22);
-      margin: 0;
-      color: var(--vscode-foreground, var(--verlato-text));
-      background:
-        linear-gradient(180deg, color-mix(in srgb, var(--verlato-bg) 72%, var(--vscode-sideBar-background, #111827) 28%), var(--vscode-sideBar-background, var(--verlato-bg)));
-      font: var(--vscode-font-size) var(--vscode-font-family);
-    }
-    main { padding: 8px 6px 18px; }
-    .layout { display: block; }
-    .operations { display: grid; gap: 6px; align-content: start; min-width: 0; }
-    @media (min-width: 620px) {
-      main { padding: 10px 10px 20px; }
-    }
-    .toolbar {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-height: 28px;
-      margin-bottom: 8px;
-      padding: 4px 5px;
-      border-bottom: 1px solid color-mix(in srgb, var(--verlato-green) 38%, var(--verlato-border));
-      background: linear-gradient(90deg, color-mix(in srgb, var(--verlato-green) 13%, transparent), color-mix(in srgb, var(--verlato-blue) 7%, transparent), transparent);
-    }
-    .view-toolbar {
-      margin-bottom: 6px;
-    }
-    .process-rail {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr) 12px minmax(0, 1fr) 12px minmax(0, 1fr);
-      align-items: stretch;
-      gap: 4px;
-      margin: -2px 0 8px;
-      padding: 5px;
-      border: 1px solid var(--verlato-border);
-      border-left: 2px solid color-mix(in srgb, var(--verlato-green) 78%, transparent);
-      background: color-mix(in srgb, var(--vscode-input-background, var(--verlato-panel)) 72%, var(--verlato-bg) 28%);
-    }
-    .process-step {
-      display: grid;
-      grid-template-columns: 18px minmax(0, 1fr);
-      gap: 4px;
-      align-items: center;
-      min-width: 0;
-      padding: 3px 2px;
-      opacity: .72;
-    }
-    .process-step.active {
-      opacity: 1;
-      background: color-mix(in srgb, var(--verlato-green) 9%, transparent);
-      outline: 1px solid color-mix(in srgb, var(--verlato-green) 30%, transparent);
-    }
-    .process-step strong,
-    .process-step small {
-      display: block;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .process-step strong {
-      color: var(--vscode-foreground, var(--verlato-text));
-      font-size: 10px;
-    }
-    .process-step small {
-      color: var(--vscode-descriptionForeground, var(--verlato-neutral));
-      font-size: 9px;
-    }
-    .process-arrow {
-      align-self: center;
-      height: 1px;
-      background: color-mix(in srgb, var(--verlato-neutral) 56%, transparent);
-      position: relative;
-    }
-    .process-arrow::after {
-      content: "";
-      position: absolute;
-      right: -1px;
-      top: -3px;
-      width: 6px;
-      height: 6px;
-      border-top: 1px solid color-mix(in srgb, var(--verlato-neutral) 70%, transparent);
-      border-right: 1px solid color-mix(in srgb, var(--verlato-neutral) 70%, transparent);
-      transform: rotate(45deg);
-    }
-    .progress-strip {
-      position: sticky;
-      top: 0;
-      z-index: 2;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) max-content;
-      gap: 5px 8px;
-      align-items: center;
-      margin: -3px 0 8px;
-      padding: 6px 7px;
-      border-left: 2px solid color-mix(in srgb, var(--verlato-blue) 72%, transparent);
-      background: color-mix(in srgb, var(--vscode-sideBar-background, var(--verlato-bg)) 78%, var(--verlato-blue) 14%);
-      box-shadow: 0 1px 0 var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18));
-    }
-    .progress-strip.model-work {
-      border-left-color: var(--verlato-purple);
-      background: color-mix(in srgb, var(--vscode-sideBar-background, var(--verlato-bg)) 78%, var(--verlato-purple) 14%);
-    }
-    .progress-strip vscode-progress-bar {
-      grid-column: 1 / -1;
-      width: 100%;
-      min-height: 3px;
-    }
-    .progress-copy {
-      display: grid;
-      gap: 1px;
-      min-width: 0;
-    }
-    .progress-copy strong,
-    .progress-copy small {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .progress-copy strong {
-      font-size: 12px;
-    }
-    .progress-subheading {
-      color: var(--vscode-sideBarTitle-foreground);
-    }
-    .progress-meta {
-      color: var(--vscode-descriptionForeground);
-    }
-    .progress-stop {
-      min-height: 22px;
-      padding: 2px 7px;
-      color: var(--vscode-button-foreground);
-      background: color-mix(in srgb, var(--verlato-red) 86%, var(--vscode-errorForeground, #f85149));
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-    }
-    .title {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      color: var(--vscode-sideBarTitle-foreground);
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0;
-      text-transform: uppercase;
-    }
-    .title small {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--vscode-charts-green, #22c55e);
-      font-size: 9px;
-      font-weight: 600;
-    }
-    .brand-mark {
-      display: inline-block;
-      width: 22px;
-      height: 22px;
-      flex: 0 0 22px;
-      filter: drop-shadow(0 0 6px color-mix(in srgb, var(--verlato-green) 34%, transparent));
-    }
-    .brand-v-green { fill: var(--verlato-green); }
-    .brand-v-blue { fill: var(--verlato-blue); }
-    .brand-line {
-      fill: none;
-      stroke-width: 8;
-      stroke-linecap: round;
-    }
-    .brand-line-add { stroke: var(--verlato-green); }
-    .brand-line-neutral { stroke: var(--verlato-neutral); }
-    .brand-line-remove { stroke: var(--verlato-red); }
-    .title > span:not(.brand-mark) {
-      min-width: 0;
-    }
-    .verlato-icon {
-      width: 16px;
-      height: 16px;
-      display: inline-block;
-      vertical-align: -3px;
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 1.8;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      flex: 0 0 auto;
-    }
-    .verlato-icon .add,
-    .verlato-icon .plus { stroke: var(--verlato-green); }
-    .verlato-icon .remove,
-    .verlato-icon .minus { stroke: var(--verlato-red); }
-    .verlato-icon.intent,
-    .verlato-icon .intent-line { stroke: var(--verlato-purple); }
-    .verlato-icon.branch { stroke: var(--verlato-blue); }
-    .verlato-icon.document { stroke: var(--vscode-foreground, var(--verlato-text)); }
-    .verlato-icon.terminal { stroke: var(--verlato-green); }
-    .model-badge {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-      max-width: 42%;
-      min-height: 22px;
-      padding: 2px 6px 2px 3px;
-      color: var(--vscode-foreground);
-      background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 16%, var(--vscode-button-secondaryBackground, #2a2d2e));
-      border: 1px solid color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 38%, transparent);
-      border-radius: 999px;
-    }
-    .model-badge:hover {
-      background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 20%, var(--vscode-button-secondaryHoverBackground, #3a3d41));
-    }
-    .model-badge::after {
-      content: attr(data-tooltip);
-      position: absolute;
-      z-index: 3;
-      top: calc(100% + 6px);
-      right: 0;
-      display: none;
-      width: min(280px, 78vw);
-      padding: 7px 8px;
-      color: var(--vscode-editor-foreground);
-      background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-focusBorder, #3794ff));
-      box-shadow: 0 4px 16px rgba(0, 0, 0, .28);
-      white-space: pre-wrap;
-      text-align: left;
-      font-size: 11px;
-      line-height: 1.35;
-      pointer-events: none;
-    }
-    .model-badge:hover::after,
-    .model-badge:focus-visible::after {
-      display: block;
-    }
-    .model-mark {
-      display: inline-grid;
-      place-items: center;
-      width: 20px;
-      min-width: 20px;
-      height: 18px;
-      border-radius: 999px;
-      color: var(--vscode-button-foreground);
-      background: color-mix(in srgb, var(--verlato-purple) 30%, var(--vscode-button-secondaryBackground, #2a2d2e));
-    }
-    .model-mark .verlato-icon { width: 13px; height: 13px; }
-    .model-name {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 10px;
-    }
-    button {
-      border: 0;
-      color: var(--vscode-button-secondaryForeground);
-      background: color-mix(in srgb, var(--vscode-button-secondaryBackground, #2a2d2e) 88%, var(--vscode-focusBorder, #3794ff) 12%);
-      min-height: 24px;
-      border-radius: 4px;
-      font: inherit;
-      cursor: pointer;
-    }
-    button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-    .icon {
-      width: 24px;
-      min-height: 22px;
-      display: inline-grid;
-      place-items: center;
-      padding: 0;
-      background: transparent;
-      color: var(--vscode-icon-foreground, var(--verlato-neutral));
-    }
-    .icon:hover { color: var(--verlato-green); background: color-mix(in srgb, var(--verlato-green) 16%, transparent); }
-    .stop {
-      min-height: 22px;
-      padding: 0 7px;
-      color: var(--vscode-button-foreground);
-      background: color-mix(in srgb, var(--verlato-red) 86%, var(--vscode-errorForeground, #f85149));
-      font-size: 11px;
-    }
-    .mini { width: 20px; min-height: 18px; }
-    .notice {
-      display: grid;
-      grid-template-columns: 18px minmax(0, 1fr);
-      align-items: center;
-      gap: 5px;
-      margin: 0 0 8px;
-      padding: 6px;
-      border-left: 2px solid var(--verlato-blue);
-      background: color-mix(in srgb, var(--vscode-input-background, var(--verlato-panel)) 82%, var(--verlato-blue) 8%);
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
-      line-height: 1.35;
-    }
-    .notice.error { border-left-color: var(--verlato-red); color: var(--vscode-errorForeground, var(--verlato-red)); }
-    .section { margin-bottom: 10px; }
-    .tree-section {
-      padding: 4px 5px 6px;
-      border-left: 2px solid color-mix(in srgb, var(--verlato-blue) 70%, var(--vscode-sideBarSectionHeader-border, transparent));
-      background: color-mix(in srgb, var(--vscode-input-background, var(--verlato-panel)) 76%, transparent);
-    }
-    .control-panel {
-      border-left-color: var(--verlato-green);
-    }
-    .model-panel {
-      border-left-color: var(--verlato-purple);
-    }
-    .sources-panel {
-      border-left-color: var(--verlato-blue);
-      margin-top: 8px;
-    }
-    .releases-panel {
-      border-left-color: var(--vscode-foreground, var(--verlato-text));
-      min-width: 0;
-      overflow: hidden;
-    }
-    .section-title {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      margin: 0 0 5px;
-      color: var(--verlato-green);
-      font-weight: 700;
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0;
-    }
-    .section-title span { color: inherit; font-weight: 700; }
-    .section-title small { margin-left: auto; color: var(--vscode-descriptionForeground); font-weight: 400; text-transform: none; }
-    summary.section-title {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      margin: 0 0 5px;
-      padding: 3px 2px;
-      border-radius: 4px;
-      list-style-position: inside;
-    }
-    summary.section-title:hover { background: color-mix(in srgb, var(--vscode-list-hoverBackground, #2a2d2e) 70%, transparent); }
-    summary.section-title span { margin-left: 0; }
-    summary::marker { color: var(--vscode-focusBorder, #3794ff); }
-    input,
-    select {
-      width: 100%;
-      border: 1px solid var(--vscode-input-border, transparent);
-      color: var(--vscode-input-foreground);
-      background: var(--vscode-input-background);
-      padding: 4px 6px;
-      outline: none;
-      font: inherit;
-      border-radius: 4px;
-      margin-bottom: 5px;
-    }
-    select {
-      min-height: 25px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    select[multiple] {
-      min-height: 132px;
-      overflow: auto;
-    }
-    vscode-multi-select,
-    vscode-single-select {
-      width: 100%;
-      margin-bottom: 5px;
-      --dropdown-z-index: 10;
-    }
-    .backing-select {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-      white-space: nowrap;
-      border: 0;
-    }
-    .range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, 35%); gap: 5px; }
-    .select-field {
-      min-width: 0;
-      display: grid;
-      gap: 2px;
-    }
-    .select-field span,
-    .select-field vscode-label {
-      color: var(--vscode-descriptionForeground);
-      font-size: 10px;
-      text-transform: uppercase;
-      font-weight: 700;
-    }
-    .primary { width: 100%; color: var(--vscode-button-foreground); background: var(--vscode-button-background); margin-bottom: 5px; box-shadow: inset 3px 0 0 var(--verlato-green); }
-    .primary:hover { background: var(--vscode-button-hoverBackground); }
-    .secondary.full-width {
-      width: 100%;
-      margin-top: 5px;
-      margin-bottom: 0;
-      color: var(--vscode-button-secondaryForeground);
-      background: var(--vscode-button-secondaryBackground);
-      box-shadow: inset 3px 0 0 var(--verlato-purple);
-    }
-    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-    .release-math {
-      margin-top: 6px;
-      padding: 6px;
-      border: 1px solid var(--verlato-border);
-      border-left: 2px solid var(--verlato-green);
-      background: color-mix(in srgb, var(--vscode-input-background, var(--verlato-panel)) 82%, transparent);
-    }
-    .release-math-flow {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 14px minmax(0, 1fr);
-      gap: 4px;
-      align-items: center;
-      margin-bottom: 4px;
-    }
-    .release-math-flow span:not(.release-math-arrow) {
-      min-width: 0;
-      display: grid;
-      gap: 1px;
-      text-align: center;
-    }
-    .release-math-flow strong {
-      color: var(--vscode-foreground, var(--verlato-text));
-      font-size: 14px;
-      line-height: 1.1;
-    }
-    .release-math-flow small,
-    .release-math > small {
-      min-width: 0;
-      overflow-wrap: anywhere;
-      line-height: 1.35;
-    }
-    .release-math-arrow {
-      height: 1px;
-      background: color-mix(in srgb, var(--verlato-neutral) 62%, transparent);
-      position: relative;
-    }
-    .release-math-arrow::after {
-      content: "";
-      position: absolute;
-      right: 0;
-      top: -3px;
-      width: 6px;
-      height: 6px;
-      border-top: 1px solid color-mix(in srgb, var(--verlato-neutral) 70%, transparent);
-      border-right: 1px solid color-mix(in srgb, var(--verlato-neutral) 70%, transparent);
-      transform: rotate(45deg);
-    }
-    .split button,
-    .suggestion-actions button,
-    .copy {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-    }
-    .split .verlato-icon,
-    .copy .verlato-icon,
-    .progress-stop .verlato-icon {
-      width: 13px;
-      height: 13px;
-    }
-    .meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 0 0 10px; }
-    .operations .meta { margin-top: 10px; }
-    .meta-card {
-      border-top: 2px solid color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 45%, var(--vscode-sideBarSectionHeader-border, transparent));
-      padding: 6px 5px 5px;
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 65%, transparent);
-      color: var(--vscode-foreground);
-      text-align: left;
-      min-height: 48px;
-    }
-    .meta-card:hover,
-    .meta-card.active {
-      background: color-mix(in srgb, var(--vscode-list-hoverBackground, #2a2d2e) 75%, var(--vscode-focusBorder, #3794ff) 10%);
-      outline: 1px solid color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 65%, transparent);
-    }
-    .meta-card:nth-child(2) { border-top-color: var(--verlato-green); }
-    .meta-card:nth-child(3) { border-top-color: var(--verlato-purple); }
-    .meta-card:nth-child(4) { border-top-color: var(--verlato-red); }
-    .meta strong { display: block; font-size: 15px; color: var(--vscode-foreground); }
-    .meta span, small, .item-meta, .empty { color: var(--vscode-descriptionForeground); font-size: 11px; }
-    body[data-filter="visible"] .item[data-visibility="hidden"] { display: none; }
-    body[data-filter="hidden"] .item[data-visibility="visible"] { display: none; }
-    body[data-filter="released"] .changes-panel { display: none; }
-    body[data-filter="released"] .release-card[data-release-state="unreleased"] { display: none; }
-    body[data-filter="unreleased"] .release-card[data-release-state="released"] { display: none; }
-    body[data-filter="visible"] .sources-panel,
-    body[data-filter="unreleased"] .sources-panel { opacity: .72; }
-    .model, .telemetry-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 4px 6px; text-align: left; }
-    .telemetry-toggle { margin-top: 4px; }
-    .mcp-status {
-      margin-top: 5px;
-      padding: 5px 6px;
-      border-left: 2px solid var(--vscode-descriptionForeground);
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 62%, transparent);
-    }
-    .mcp-status.running { border-left-color: var(--verlato-green); }
-    .mcp-status.starting { border-left-color: var(--vscode-progressBar-background, #0e70c0); }
-    .mcp-status.not-running { border-left-color: var(--verlato-red); }
-    .mcp-status > div:first-child {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      align-items: baseline;
-    }
-    .mcp-status strong {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--vscode-foreground);
-    }
-    .mcp-status span {
-      font-size: 11px;
-      color: var(--vscode-descriptionForeground);
-    }
-    .mcp-status small {
-      display: block;
-      margin-top: 2px;
-      overflow-wrap: anywhere;
-    }
-    .mcp-action { margin-top: 5px; }
-    .tone-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 5px; }
-    .tone-row button { min-height: 22px; padding: 3px 4px; font-size: 10px; overflow-wrap: anywhere; }
-    .tone-row .selected { outline: 1px solid var(--vscode-focusBorder, #3794ff); background: color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 22%, var(--vscode-button-secondaryBackground, #2a2d2e)); }
-    details { margin-bottom: 4px; }
-    summary { cursor: pointer; padding: 3px 0; font-weight: 600; text-transform: uppercase; font-size: 11px; }
-    summary span { color: var(--vscode-descriptionForeground); margin-left: 3px; }
-    summary .copy {
-      float: right;
-      min-height: 16px;
-      padding: 0 5px;
-      font-size: 10px;
-      text-transform: none;
-    }
-    .inline-action {
-      float: right;
-      min-height: 18px;
-      padding: 1px 5px;
-      font-size: 10px;
-      text-transform: none;
-    }
-    .panel-action {
-      float: none;
-      margin: 0 0 5px;
-    }
-    .item { padding: 6px 0 7px; border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18)); }
-    .item.hidden { opacity: .58; }
-    .hidden-notice {
-      display: grid;
-      grid-template-columns: 16px minmax(0, 1fr);
-      gap: 5px;
-      align-items: center;
-      margin: 4px 0;
-      padding: 4px 5px;
-      border-left: 2px solid var(--verlato-purple);
-      background: color-mix(in srgb, var(--verlato-purple) 10%, transparent);
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
-      line-height: 1.35;
-    }
-    .hidden-notice .verlato-icon {
-      width: 14px;
-      height: 14px;
-      color: var(--verlato-purple);
-    }
-    .item-head { display: flex; gap: 6px; align-items: baseline; }
-    .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .badge { color: var(--vscode-descriptionForeground); font-size: 10px; }
-    .item .badge {
-      padding: 1px 5px;
-      border-radius: 999px;
-      background: var(--vscode-badge-background, var(--vscode-button-secondaryBackground));
-    }
-    .item .badge.ready,
-    .item .badge.accepted {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-green);
-    }
-    .item .badge.needs-review,
-    .item .badge.edited {
-      color: var(--vscode-editor-background);
-      background: color-mix(in srgb, var(--verlato-blue) 70%, var(--verlato-green));
-    }
-    .item .badge.hidden {
-      color: var(--vscode-descriptionForeground);
-      background: var(--vscode-button-secondaryBackground, #2a2d2e);
-    }
-    .suggestion .badge {
-      padding: 1px 5px;
-      border-radius: 999px;
-      background: var(--vscode-badge-background, var(--vscode-button-secondaryBackground));
-    }
-    .suggestion .badge.cached {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-green);
-    }
-    .suggestion .badge.provisional {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-blue);
-    }
-    .suggestion .badge.confidence {
-      color: var(--vscode-editor-background);
-      background: color-mix(in srgb, var(--verlato-blue) 60%, var(--verlato-green));
-    }
-    .request .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 1px 5px;
-      border-radius: 999px;
-      color: var(--vscode-descriptionForeground);
-      background: var(--vscode-badge-background, var(--vscode-button-secondaryBackground));
-    }
-    .request .badge.running {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-blue);
-    }
-    .request .badge.completed {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-green);
-    }
-    .request .badge.failed {
-      color: var(--vscode-button-foreground);
-      background: var(--verlato-red);
-    }
-    .request .badge.cancelled {
-      color: var(--vscode-editor-background);
-      background: var(--verlato-neutral);
-    }
-    .spinner {
-      width: 9px;
-      height: 9px;
-      border: 1.5px solid currentColor;
-      border-top-color: transparent;
-      border-radius: 999px;
-      animation: verlato-spin .8s linear infinite;
-    }
-    @keyframes verlato-spin {
-      to { transform: rotate(360deg); }
-    }
-    .item p { margin: 3px 0; color: var(--vscode-descriptionForeground); line-height: 1.35; }
-    .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 5px; }
-    .actions button { min-height: 22px; font-size: 11px; }
-    body[data-model-busy="true"] button[data-action="suggestAll"],
-    body[data-model-busy="true"] button[data-action="suggest"],
-    body[data-model-busy="true"] button[data-action="generateConventionalCommit"],
-    body[data-model-busy="true"] button[data-action="inferConventionalCommit"],
-    body[data-model-busy="true"] button[data-action="inferAllConventionalCommits"],
-    body[data-model-busy="true"] button[data-action="regenerateSuggestion"],
-    body[data-model-busy="true"] button[data-action="regenerateAll"] {
-      opacity: .48;
-      cursor: progress;
-      pointer-events: none;
-    }
-    .suggestions { border-left: 2px solid var(--verlato-purple); padding-left: 6px; background: color-mix(in srgb, var(--verlato-purple) 8%, transparent); }
-    .suggestion { padding: 6px 0; border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18)); }
-    .ai-run-details,
-    .ai-item-details {
-      margin: 6px 0;
-      border: 1px solid var(--vscode-input-border, rgba(127,127,127,.25));
-      background: color-mix(in srgb, var(--vscode-editor-background) 72%, transparent);
-    }
-    .ai-run-details summary,
-    .ai-item-details summary {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px;
-      cursor: pointer;
-      min-width: 0;
-    }
-    .ai-run-details small,
-    .ai-item-details small {
-      display: block;
-      padding: 0 6px 6px;
-      color: var(--vscode-descriptionForeground);
-      overflow-wrap: anywhere;
-    }
-    .release-card {
-      margin: 5px 0;
-      border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18));
-      min-width: 0;
-    }
-    .release-card > summary {
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
-      text-transform: none;
-      min-width: 0;
-    }
-    .release-card > summary span {
-      color: var(--vscode-foreground);
-      margin-left: 0;
-      max-width: 42%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .release-card > summary small {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .release-note {
-      max-height: 220px;
-      overflow: auto;
-      margin: 0;
-      padding: 5px;
-      color: var(--vscode-editor-foreground);
-      background: var(--vscode-editor-background);
-      border: 1px solid var(--vscode-input-border, transparent);
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: 10px;
-      line-height: 1.4;
-    }
-    .release-note-list {
-      display: grid;
-      gap: 4px;
-    }
-    .release-note-list p {
-      margin: 0;
-      display: grid;
-      gap: 2px;
-    }
-    .release-note-list span {
-      color: var(--vscode-descriptionForeground);
-      line-height: 1.35;
-    }
-    .release-row {
-      display: grid;
-      gap: 3px;
-      padding: 3px 0;
-      border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.12));
-      min-width: 0;
-    }
-    .release-row-main {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) max-content;
-      gap: 6px;
-      min-width: 0;
-    }
-    .release-row span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .release-row small {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .changeset-commits {
-      margin: 3px 0 0;
-      padding: 3px 5px;
-      border-left: 2px solid color-mix(in srgb, var(--verlato-blue) 70%, transparent);
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 72%, transparent);
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
-    }
-    .item .badge.semantic {
-      color: var(--vscode-descriptionForeground);
-      background: transparent;
-      border: 1px solid var(--verlato-border);
-    }
-    .item .badge.semantic-behavioral { border-color: color-mix(in srgb, var(--verlato-blue) 70%, transparent); }
-    .item .badge.semantic-additive { border-color: color-mix(in srgb, var(--verlato-green) 70%, transparent); }
-    .item .badge.semantic-refactor-only { border-color: color-mix(in srgb, var(--verlato-purple) 70%, transparent); }
-    .item .badge.semantic-style-only,
-    .item .badge.semantic-unreviewed { border-color: var(--verlato-border); opacity: .8; }
-    .semantic-evidence {
-      margin: 3px 0 0;
-      padding: 3px 5px;
-      border-left: 2px solid color-mix(in srgb, var(--verlato-purple) 70%, transparent);
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 72%, transparent);
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
-    }
-    .semantic-evidence.has-alerts { border-left-color: color-mix(in srgb, var(--verlato-red) 70%, transparent); }
-    .semantic-evidence summary {
-      padding: 0;
-      font-size: 10px;
-      text-transform: none;
-    }
-    .semantic-counts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-    .semantic-count {
-      padding: 0 5px;
-      border-radius: 999px;
-      background: var(--vscode-badge-background, var(--vscode-button-secondaryBackground));
-      font-size: 10px;
-    }
-    .semantic-count { border: 1px solid transparent; color: var(--vscode-foreground); }
-    .semantic-count.meaningful { border-color: color-mix(in srgb, var(--verlato-blue) 80%, transparent); }
-    .semantic-count.refactoring,
-    .semantic-count.moved { border-color: color-mix(in srgb, var(--verlato-purple) 80%, transparent); }
-    .semantic-alert {
-      display: grid;
-      grid-template-columns: 14px minmax(0, 1fr);
-      gap: 5px;
-      align-items: center;
-      margin-top: 4px;
-    }
-    .semantic-alert .verlato-icon { width: 12px; height: 12px; color: var(--verlato-red); }
-    .semantic-symbols { display: flex; flex-wrap: wrap; gap: 3px; align-items: baseline; margin-top: 4px; }
-    .semantic-symbols > span { min-width: 58px; }
-    .semantic-symbols code {
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 10px;
-    }
-    .semantic-files { margin-top: 4px; overflow-wrap: anywhere; }
-    .semantic-engine { display: block; margin-top: 4px; opacity: .8; }
-    .changeset-commits summary {
-      padding: 0;
-      font-size: 10px;
-      text-transform: none;
-    }
-    .changeset-reason {
-      margin-top: 4px;
-      color: var(--vscode-descriptionForeground);
-      line-height: 1.35;
-    }
-    .changeset-commits ol {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      margin: 5px 0 0;
-      padding: 0;
-      list-style: none;
-    }
-    .changeset-commits li {
-      display: grid;
-      grid-template-columns: minmax(82px, auto) minmax(0, 1fr) auto auto auto;
-      align-items: start;
-      gap: 6px;
-      min-width: 0;
-      padding: 2px 0;
-      border-top: 1px solid color-mix(in srgb, var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18)) 70%, transparent);
-    }
-    .changeset-commits li:first-child { border-top: 0; }
-    .changeset-commits .commit-message {
-      min-width: 0;
-      overflow-wrap: anywhere;
-      color: var(--vscode-descriptionForeground);
-    }
-    .derived-conventional {
-      display: block;
-      width: fit-content;
-      max-width: 100%;
-      margin-top: 2px;
-      padding: 1px 4px;
-      border-radius: 3px;
-      overflow-wrap: anywhere;
-      white-space: normal;
-      color: var(--vscode-editor-foreground);
-      background: color-mix(in srgb, var(--verlato-green) 18%, transparent);
-    }
-    .conventional-draft {
-      margin-top: 4px;
-      padding: 4px 5px;
-      border-left: 2px solid color-mix(in srgb, var(--verlato-green) 72%, transparent);
-      background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 86%, transparent);
-    }
-    .conventional-draft summary {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-    }
-    .conventional-draft summary span {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--vscode-editor-foreground);
-      font-weight: 600;
-    }
-    .conventional-draft summary small {
-      color: var(--vscode-descriptionForeground);
-      font-size: 10px;
-    }
-    .conventional-draft pre {
-      margin: 4px 0 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      color: var(--vscode-editor-foreground);
-      font-size: 10px;
-    }
-    .conventional-ai-request {
-      margin-top: 4px;
-      border-top: 1px solid var(--vscode-input-border, rgba(127,127,127,.25));
-    }
-    .conventional-ai-request summary {
-      padding-top: 4px;
-      color: var(--vscode-descriptionForeground);
-      cursor: pointer;
-      font-size: 10px;
-    }
-    .conventional-error {
-      margin-top: 5px;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      color: var(--vscode-errorForeground);
-      font-size: 11px;
-      overflow-wrap: anywhere;
-    }
-    .changeset-commits li small {
-      color: var(--vscode-descriptionForeground);
-      white-space: nowrap;
-    }
-    .changeset-commits button {
-      min-height: 18px;
-      padding: 0 5px;
-      border-radius: 3px;
-      font-size: 10px;
-    }
-    .commit-ref {
-      justify-self: start;
-      color: var(--vscode-textLink-foreground);
-      background: color-mix(in srgb, var(--vscode-button-secondaryBackground, #2a2d2e) 70%, transparent);
-    }
-    .commit-head {
-      color: var(--vscode-button-secondaryForeground);
-      background: var(--vscode-button-secondaryBackground);
-    }
-    .commit-generate {
-      color: var(--vscode-button-foreground);
-      background: color-mix(in srgb, var(--verlato-green) 50%, var(--vscode-button-background));
-    }
-    .changeset-commits code { font-size: 10px; color: var(--vscode-editor-foreground); }
-    .release-commit .source-main {
-      display: grid;
-      grid-template-columns: minmax(46px, 64px) minmax(0, 1fr);
-      min-width: 0;
-    }
-    .release-commit.source-row {
-      grid-template-columns: minmax(0, 1fr) 45px;
-      gap: 4px;
-      padding: 2px 0;
-    }
-    .release-commit .source-main small { max-width: 100%; }
-    .requests { border-left-color: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 65%, var(--vscode-focusBorder, #3794ff)); }
-    .request { border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18)); padding: 4px 0; }
-    .request summary { display: flex; align-items: center; gap: 5px; text-transform: none; }
-    .request-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .request-stop { min-height: 18px; padding: 0 5px; color: var(--vscode-button-foreground); background: var(--vscode-errorForeground); font-size: 10px; }
-    .sub-panel {
-      margin: 4px 0;
-      padding: 5px;
-      border-left: 2px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.24));
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 72%, transparent);
-      min-width: 0;
-      overflow: hidden;
-    }
-    .command-panel { padding-top: 3px; padding-bottom: 3px; }
-    .activity-panel {
-      border-left-color: color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 72%, var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.24)));
-    }
-    .sub-panel-title {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      margin-bottom: 3px;
-      color: var(--vscode-descriptionForeground);
-      text-transform: uppercase;
-      font-weight: 700;
-      font-size: 10px;
-    }
-    .sub-panel-title small { margin-left: auto; }
-    .request code { display: block; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-word; font-size: 10px; }
-    .activity {
-      list-style: none;
-      display: grid;
-      gap: 3px;
-      margin: 0;
-      padding: 0;
-      font-size: 10px;
-      line-height: 1.35;
-    }
-    .activity li {
-      display: grid;
-      grid-template-columns: 54px minmax(0, 1fr);
-      gap: 5px;
-      padding: 3px 4px;
-      border-left: 2px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.24));
-      background: color-mix(in srgb, var(--vscode-input-background, #1f1f1f) 88%, var(--vscode-focusBorder, #3794ff) 12%);
-    }
-    .activity li.model { border-left-color: var(--verlato-purple); }
-    .activity li.progress { border-left-color: var(--verlato-green); }
-    .activity li.process { border-left-color: var(--verlato-blue); }
-    .activity time { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
-    .activity span { min-width: 0; overflow-wrap: anywhere; }
-    .payload { margin-top: 3px; }
-    .payload summary { color: var(--vscode-descriptionForeground); font-size: 10px; font-weight: 400; text-transform: none; }
-    .request .stream-payload pre {
-      max-height: 260px;
-      font-size: 11px;
-      line-height: 1.45;
-      overscroll-behavior: contain;
-    }
-    .raw { margin-top: 4px; }
-    .raw summary { color: var(--vscode-descriptionForeground); font-size: 10px; font-weight: 400; text-transform: none; }
-    .request pre {
-      max-height: 130px;
-      overflow: auto;
-      margin: 4px 0 0;
-      padding: 5px;
-      color: var(--vscode-editor-foreground);
-      background: var(--vscode-editor-background);
-      border: 1px solid var(--vscode-input-border, transparent);
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: 10px;
-      line-height: 1.35;
-    }
-    .variants { display: grid; gap: 4px; margin-top: 5px; }
-    .variant { min-height: 0; padding: 5px 6px; text-align: left; line-height: 1.35; }
-    .variant span { display: block; white-space: normal; }
-    .variant small { display: block; margin-top: 2px; }
-    .compare { display: grid; gap: 4px; margin: 5px 0; }
-    .compare div {
-      display: grid;
-      gap: 2px;
-      padding: 4px 5px;
-      background: var(--vscode-input-background);
-      border-left: 2px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.24));
-    }
-    .compare div:nth-child(2) { border-left-color: var(--verlato-purple); }
-    .compare strong { color: var(--vscode-descriptionForeground); font-size: 10px; text-transform: uppercase; }
-    .compare span { line-height: 1.35; overflow-wrap: anywhere; }
-    .evidence, .rejected, .reasoning { margin-top: 4px; }
-    .evidence summary, .rejected summary, .reasoning summary { color: var(--vscode-descriptionForeground); font-size: 10px; font-weight: 400; text-transform: none; }
-    .model-diagnostic {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      margin: 4px 0;
-      padding: 4px 5px;
-      color: var(--vscode-descriptionForeground);
-      background: color-mix(in srgb, var(--verlato-purple) 10%, transparent);
-      border-left: 2px solid var(--verlato-purple);
-      font-size: 10px;
-      line-height: 1.35;
-    }
-    .model-diagnostic .verlato-icon { width: 13px; height: 13px; flex: 0 0 auto; }
-    .doctor-result {
-      margin-top: 5px;
-      padding: 5px;
-      color: var(--vscode-descriptionForeground);
-      background: color-mix(in srgb, var(--verlato-purple) 10%, transparent);
-      border-left: 2px solid var(--verlato-purple);
-      font-size: 10px;
-      line-height: 1.35;
-    }
-    .doctor-result.error { border-left-color: var(--verlato-red); }
-    .doctor-result.ok { border-left-color: var(--verlato-green); }
-    .doctor-result div { display: flex; justify-content: space-between; gap: 6px; }
-    .doctor-result strong { color: var(--vscode-foreground); }
-    .doctor-result small { display: block; margin-top: 3px; }
-    .doctor-result ul { margin: 4px 0 0 14px; padding: 0; }
-    .suggestion-diagnostics {
-      display: block;
-      margin-top: 3px;
-      color: var(--vscode-descriptionForeground);
-      font-variant-numeric: tabular-nums;
-    }
-    .reasoning pre, .payload pre {
-      max-height: 180px;
-      overflow: auto;
-      margin: 4px 0 0;
-      padding: 5px;
-      color: var(--vscode-editor-foreground);
-      background: var(--vscode-editor-background);
-      border: 1px solid var(--vscode-input-border, transparent);
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: 10px;
-      line-height: 1.35;
-    }
-    .evidence-row, .rejected-row {
-      display: grid;
-      grid-template-columns: 52px minmax(0, 1fr);
-      gap: 2px 5px;
-      padding: 3px 0;
-      border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.14));
-      font-size: 10px;
-    }
-    .evidence-row span, .rejected-row span { color: var(--vscode-descriptionForeground); }
-    .evidence-row strong, .rejected-row strong { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-    .evidence-row small, .rejected-row small { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
-    .skip { margin-top: 4px; min-height: 20px; font-size: 11px; }
-    .suggestion-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
-    .suggestion-actions button { min-height: 20px; font-size: 11px; }
-    .source-dropdown {
-      margin-top: 6px;
-    }
-    .source-dropdown > summary {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-height: 28px;
-      padding: 4px 7px;
-      color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
-      background: var(--vscode-dropdown-background, var(--vscode-input-background));
-      border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, transparent));
-      border-radius: 4px;
-      cursor: pointer;
-      text-transform: none;
-    }
-    .source-dropdown > summary span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-weight: 600;
-    }
-    .source-dropdown > summary small {
-      flex: 0 0 auto;
-      color: var(--vscode-descriptionForeground);
-    }
-    .source-dropdown-menu {
-      max-height: 280px;
-      overflow: auto;
-      margin-top: 4px;
-      padding: 4px;
-      background: var(--vscode-input-background);
-      border: 1px solid var(--vscode-input-border, transparent);
-      border-radius: 4px;
-    }
-    .base-tree-picker {
-      margin-top: 0;
-      margin-bottom: 5px;
-    }
-    .base-tree-menu {
-      max-height: 300px;
-      padding: 2px;
-    }
-    #base-tree {
-      display: block;
-      min-height: 28px;
-    }
-    .base-tree-row {
-      display: inline-grid;
-      grid-template-columns: 16px minmax(0, 1fr);
-      gap: 5px;
-      align-items: center;
-      min-width: 0;
-      max-width: 100%;
-      cursor: pointer;
-    }
-    .base-tree-row input {
-      width: 13px;
-      height: 13px;
-      margin: 0;
-    }
-    .base-tree-row span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .base-tree-item.duplicated-ref .base-tree-row span {
-      color: var(--vscode-charts-yellow, #cca700);
-      font-weight: 700;
-    }
-    .source-table-head,
-    .source-row {
-      display: grid;
-      grid-template-columns: 18px minmax(96px, 24%) minmax(0, 1fr) 45px;
-      gap: 6px;
-      align-items: center;
-      min-width: 0;
-    }
-    .source-table-head {
-      position: sticky;
-      top: 0;
-      z-index: 1;
-      padding: 3px 6px;
-      color: var(--vscode-descriptionForeground);
-      background: var(--vscode-input-background);
-      border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.18));
-      font-size: 10px;
-      font-weight: 700;
-      text-transform: uppercase;
-    }
-    .source-table-head span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .source-group { margin-bottom: 3px; }
-    .source-group > summary {
-      padding: 5px 4px 3px;
-      border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.14));
-    }
-    .source-row {
-      min-height: 27px;
-      margin: 0;
-      padding: 2px 4px;
-      border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(127,127,127,.10));
-    }
-    .source-row.selected-source {
-      background: color-mix(in srgb, var(--vscode-list-activeSelectionBackground, #04395e) 44%, transparent);
-    }
-    .source-row.auto-selected-source {
-      border-left: 2px solid var(--vscode-charts-green, #89d185);
-      background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 12%, var(--vscode-list-hoverBackground, transparent));
-    }
-    .source-main {
-      display: contents;
-      min-width: 0;
-      overflow: hidden;
-      padding: 0;
-      text-align: left;
-    }
-    .source-check {
-      color: var(--vscode-button-secondaryForeground);
-      cursor: pointer;
-    }
-    .source-check:hover {
-      background: color-mix(in srgb, var(--vscode-list-hoverBackground, var(--vscode-button-secondaryHoverBackground)) 70%, transparent);
-    }
-    .source-check input {
-      width: 13px;
-      height: 13px;
-      margin: 0;
-      justify-self: start;
-    }
-    .source-main span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-weight: 600;
-    }
-    .source-main small {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--vscode-descriptionForeground);
-    }
-    .source-state {
-      display: inline-block;
-      margin-left: 4px;
-      color: var(--vscode-charts-green, #89d185);
-      font-weight: 700;
-    }
-    .source-slot {
-      min-height: 20px;
-      padding: 0 4px;
-      font-size: 10px;
-    }
-    .pr-row {
-      background: color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 8%, transparent);
-    }
-    .pr-commits {
-      margin: 0 0 6px;
-      padding: 0;
-    }
-    .pr-commits .source-row {
-      padding-left: 16px;
-      grid-template-columns: 18px minmax(84px, 23%) minmax(0, 1fr) 45px;
-    }
-    .source-done {
-      width: 100%;
-      min-height: 24px;
-      margin-top: 3px;
-    }
-    .selection-summary {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px;
-      margin: 2px 0 4px;
-      padding: 4px 5px;
-      background: var(--vscode-input-background);
-      border-left: 2px solid color-mix(in srgb, var(--vscode-charts-green, #89d185) 70%, var(--vscode-focusBorder, #3794ff));
-    }
-    .selection-summary strong {
-      font-size: 10px;
-      text-transform: uppercase;
-    }
-    .selection-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin-bottom: 6px;
-    }
-    .selection-list span {
-      max-width: 100%;
-      padding: 2px 5px;
-      border-radius: 4px;
-      color: var(--vscode-foreground);
-      background: color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 18%, var(--vscode-input-background, #1f1f1f));
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 10px;
-    }
-    .selection-list span.auto-selected-chip {
-      color: var(--vscode-editor-background);
-      background: color-mix(in srgb, var(--verlato-green) 78%, var(--verlato-blue));
-    }
-    .empty-state {
-      display: grid;
-      grid-template-columns: 22px minmax(0, 1fr);
-      gap: 2px 7px;
-      align-items: center;
-      padding: 7px 6px;
-      border: 1px solid var(--verlato-border);
-      border-left: 2px solid color-mix(in srgb, var(--verlato-green) 65%, transparent);
-      background: color-mix(in srgb, var(--vscode-input-background, var(--verlato-panel)) 76%, transparent);
-    }
-    .empty-state .verlato-icon {
-      grid-row: 1 / span 2;
-      width: 18px;
-      height: 18px;
-    }
-    .empty-state strong {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--vscode-foreground, var(--verlato-text));
-      font-size: 12px;
-    }
-    .empty-state span {
-      min-width: 0;
-      color: var(--vscode-descriptionForeground, var(--verlato-neutral));
-      font-size: 11px;
-      line-height: 1.35;
-    }
-  `;
 }

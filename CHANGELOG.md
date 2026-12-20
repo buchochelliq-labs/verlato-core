@@ -1,3 +1,40 @@
+## Unreleased
+
+### Changed
+- The VS Code extension's side bar was redesigned around one flow: draft, review, write.
+  - The main view is now **Release Notes** (was *Control*). Before the first draft it says what
+    Verlato does, shows an example, and has one button, **Draft release notes**, starting at the
+    latest tag. With no folder open, the Verlato view offers **Open Folder**.
+  - A draft shows review progress (one segment per change), filters (*Needs review*, *Ready*,
+    *Left out*) and each change with the line as it will be written first. Warnings such as a
+    possible breaking change are on the change itself, no longer inside a collapsed section.
+  - New: **Edit** a line in place. **Reword** shows the model's suggestion on the change it
+    belongs to. The version name is suggested from the draft's SemVer impact.
+  - Plain names: *Since* / *Up to* for base and head, *change* for changeset, *Approve*,
+    *Leave out*, *Suggest a commit message*, *Discard review decisions*. Statuses read *Needs
+    review*, *Ready*, *Approved*, *Edited*, *Left out*.
+  - Verlato's colours are unchanged and are now readable in light VS Code themes too. The new
+    `verlato.appearance` setting (`verlato`, the default, or `editor`) makes the views follow
+    the VS Code colour theme instead, including light and high-contrast themes.
+  - Errors say what happened and what to do, with buttons (start Ollama or choose another
+    model, initialize a repository, download the runtime).
+  - Fewer interruptions: success notifications appear only when the Release Notes view is not
+    on screen, and the preview panel no longer opens after every review action.
+- Commands were renamed and now all work from the Command Palette: **Draft Release Notes** uses
+  the view's range without asking; commands that act on one change ask which change;
+  **Choose AI Model...** is one pick instead of a sequence of about fifteen prompts (the other
+  model settings are in the Settings editor, now grouped into sections). The view's title bar
+  has icon buttons for Draft, Preview and Refresh.
+- The *Sources* view is now **Repository**, with **Draft Notes Since This** / **Up To This** on
+  tags, branches and commits; *Activity* is **Activity Log**. The status bar item shows how
+  many changes need review.
+- In a repository with no tags and ten commits or fewer, the range starts at the first commit
+  instead of failing on `HEAD~10`.
+
+### Removed
+- The base picker's multi-select tree in the VS Code extension. A range always started at one
+  ref; *Since* is now a single list of tags, pull requests, branches and commits.
+
 ## 0.2.0-beta.2 (2026-12-03)
 
 The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases

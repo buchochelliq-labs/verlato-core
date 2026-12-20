@@ -1,11 +1,11 @@
 # The VS Code extension
 
-The Verlato extension puts the whole release-note workflow in a VS Code side bar: pick a
-range, read each changeset with its semantic review, accept or fix the wording (or ask a
-model), and apply the notes to `CHANGELOG.md` or a release file. It drives the same `verlato`
+The Verlato extension puts the whole release-note workflow in a VS Code side bar: draft the
+notes since your last tag, read each change with what Verlato found in the code, approve or
+fix the wording (or ask a model), and write the notes to `CHANGELOG.md` or a release file. It drives the same `verlato`
 program as the command line, so everything it does can also be scripted.
 
-![The Control view](../assets/screenshots/vscode-control.png){ width="420" align="right" }
+![The Release Notes view](../assets/screenshots/vscode-control.png){ width="420" align="right" }
 
 ## Install
 
@@ -16,7 +16,10 @@ program as the command line, so everything it does can also be scripted.
    It needs VS Code 1.90 or later. Version 0.2.1 is a **Pre-Release**: on the extension's page,
    choose *Install Pre-Release Version* (or *Switch to Pre-Release Version*); a plain *Install*
    offers no version until a stable one is published.
-2. **Open a git repository** and click the Verlato icon in the activity bar.
+2. **Open a git repository** and click the Verlato icon in the activity bar. With no folder
+   open, the Verlato view offers **Open Folder** and **Clone Repository**.
+3. Click **Draft release notes**. *Help: Welcome* also lists a five-step *Get started with
+   Verlato* walkthrough (**Verlato: Get Started**).
 
 That's all: the extension needs the native `verlato` runtime, and if it can't find one it
 downloads the [release bundle](../getting-started.md#from-a-release-bundle) for your platform
@@ -42,50 +45,88 @@ macOS (Apple Silicon, Intel) and Windows (x64); on other platforms install it wi
 
 ## The views
 
-The Verlato container has four views.
+The Verlato container has four views. **Release Notes** is open; the other three start
+collapsed.
 
-### Control
+### Release Notes
 
-The main view (shown on the right). From top to bottom:
+The main view. Before anything is drafted it explains what Verlato does, shows an example, and
+has the range and one button.
 
-- **Header:** scan, preview, refresh and the current **model** (click it to change provider
-  and model).
-- **Process rail:** where evidence comes from (diffs, Conventional Commits, intent inference)
-  and the release notes they lead to.
-- **Release notes card:** the version heading, the **base** and **head** of the range (pick a
-  tag, branch, commit or PR from the sources picker), and the actions **Generate release
-  notes**, apply to **CHANGELOG** or the **Release file**, and **Clear working state**. A
-  summary shows how many sources, changesets and release notes the draft has, and how many
-  items are hidden.
-- **Changesets from diffs:** every draft item, grouped by section. Each shows its title,
-  summary, semantic verdict badge (behavioral, additive, refactor only, style only)
-  and review status, then its PR or commit, area, SemVer impact and confidence. Expand
-  **Semantic review** for the IntentumDiff details and **Changeset commits** for the commits
-  (each with **Infer commit**, which drafts a Conventional Commit message from the diff and
-  copies it to the clipboard; **Infer all commits** does the whole draft). Buttons: **Ready**,
-  **Accept**, **Prompt** (shows the exact model prompt) and **Hide** / **Unhide**. The list
-  icon next to the title asks the model for a new summary.
-- **Intent inference:** the suggestion run: strategy, privacy mode, how much patch text was
-  available and sent, and for each item the current and suggested summaries with their
-  evidence. **Apply**, **Skip**, mark a suggestion useful or not, change the **tone**, or
-  **Regenerate** one or all. Model health and **Warm model** run the
-  [`doctor ollama`](troubleshooting.md#doctor-ollama) checks.
+![The Release Notes view before the first draft](../assets/screenshots/vscode-welcome.png){ width="420" }
 
-![The semantic review of a changeset](../assets/screenshots/vscode-semantic-review.png)
+- **Since** and **Up to** are the range: where the previous release ended (your latest tag by
+  default; in a repository with no tags, its first commit or ten commits back) and the last
+  commit to include (`HEAD`). Each lists tags, pull requests, branches and commits.
+- **Version name** is the heading of the release. After drafting from a version tag, Verlato
+  suggests the next version from the largest SemVer impact in the draft.
+- **Draft release notes** reads the commits and builds the draft. No model is needed.
 
-The semantic review lists the change groups IntentumDiff found (meaningful, refactoring,
-moved, style, noise), the symbols added, removed, renamed or re-signatured, guardrail
-violations and files it could not review. A warning marks possible API breaks; such items stay
-in **needs-review** until someone looks.
+Once there is a draft, the range folds into one line (**Change** reopens it) and the view
+shows:
+
+- **Review progress:** one segment per change, coloured by status; click a segment to jump to
+  that change. Below it, how many are ready to publish, need review, or are left out.
+- **Filters:** *All*, *Needs review*, *Ready*, *Left out*. The **...** menu beside them asks
+  the model to reword every change or to suggest a commit message for every commit, and opens
+  the preview panel.
+- **Changes**, grouped by section. Each shows its status, the line as it will be written, the
+  commit or pull request it came from, and any warning (a possible breaking change, a
+  protected configuration file, a commit message that contradicts the code, files that could
+  not be reviewed). Its buttons:
+
+    | Button | What it does |
+    |---|---|
+    | **Approve** | the line is right as written (`accepted`) |
+    | **Edit** | rewrite the line in place; Ctrl+Enter saves, Esc cancels |
+    | **Reword** | ask the model for wording; the suggestion appears on the change with **Use this**, **Try again** and **Dismiss** |
+    | the eye icon | leave the change out of the notes (**Put back** undoes it) |
+    | **...** | mark as needs review or ready, go back to the generated wording, show what a model would be sent |
+
+    **What changed** opens the IntentumDiff details, and **Commits** lists the commits (click a
+    hash to open the commit; its **...** menu suggests a Conventional Commit message from the
+    diff, or starts or ends the range at that commit).
+- **Write bar** (pinned to the bottom): **CHANGELOG.md** and **Release file** write the notes.
+  It says when changes still need review.
+- **Wording and model:** the model, the tone of suggestions and the privacy mode. *Troubleshooting
+  and advanced* has the Ollama checks ([`doctor ollama`](troubleshooting.md#doctor-ollama)),
+  the suggestion cache, prompt logging, the MCP server and **Discard review decisions**.
+
+The view's title bar has **Draft Release Notes**, **Preview Release Notes** and **Refresh**;
+its **...** menu has the rest. The status bar item shows how many changes need review and
+opens the view.
+
+![A change with what changed and its commits](../assets/screenshots/vscode-semantic-review.png){ width="420" }
+
+*What changed* lists the change groups IntentumDiff found (meaningful, refactoring, moved,
+style, noise), the symbols added, removed, renamed or re-signatured, guardrail violations and
+files it could not review. Items with a possible API break stay in **Needs review** until
+someone looks.
+
+The views use Verlato's own colours (deep navy with green and blue) in every VS Code theme.
+To follow your colour theme instead, including light and high-contrast themes, set
+`verlato.appearance` to `editor`:
+
+![The Release Notes view following a light theme](../assets/screenshots/vscode-control-light.png){ width="420" }
 
 ### Releases
 
-The rendered release note for the current draft, ready to copy, with the suggestion run below
-it. **Use as base** / **Use as head** on a release sets the Control view's range.
+The notes as they will be written, with **Copy**, the changes behind them, and the releases
+recorded in state. Clicking a commit starts the Release Notes range after it; **End here**
+ends the range at it.
 
 ![The Releases view](../assets/screenshots/vscode-releases.png){ width="420" }
 
-### Activity
+### Repository
+
+A tree of what a range can start or end at: pull requests found in commits, tags, branches,
+recent commits, and the releases recorded in state. Click a commit to open it. The inline
+action (or the context menu) on a tag, branch or commit drafts notes **since** or **up to**
+it.
+
+![The Repository view](../assets/screenshots/vscode-sources.png){ width="360" }
+
+### Activity Log
 
 Every command the extension ran, newest first, with its arguments, status and live output.
 Model calls stream their progress here: planning, prompting, the response, parsing and the
@@ -93,67 +134,63 @@ decision for each suggestion. Prompt and response payloads are hidden unless
 `verlato.telemetry.includePromptPayloads` is on (see
 [Model telemetry](../technical/model-telemetry.md)). Running requests can be cancelled.
 
-![The Activity view](../assets/screenshots/vscode-activity.png){ width="420" }
-
-### Sources
-
-A tree of what a range can start or end at: PRs found in commits, tags, branches, recent
-commits, and the releases recorded in state with the commits associated with each. Click a
-commit to open it.
-
-![The Sources view](../assets/screenshots/vscode-sources.png){ width="360" }
+![The Activity Log view](../assets/screenshots/vscode-activity.png){ width="420" }
 
 ## The preview panel
 
 **Verlato: Preview Release Notes** opens the draft in an editor tab: every item with its
 summary (and the original generated summary when it was edited), kind, area, status and
 confidence, where the summary and the classification came from, the changed-file evidence,
-PR and commit links, signals, files and reviewer.
+PR and commit links, signals, files and reviewer. It stays in step with the Release Notes
+view while it is open, and no longer opens by itself.
 
 ![The preview panel](../assets/screenshots/vscode-preview.png)
 
 ## The review workflow
 
-1. Choose the **base** (usually the latest tag) and **head**, set the version, and click
-   **Generate release notes**.
-2. Read each changeset. Items in **needs-review** first: open the semantic review, check the
-   commits, and either **Accept** it, edit its summary, or **Hide** it.
-3. For weak summaries, click the list icon on an item (or regenerate all) to get model
-   suggestions, then **Apply** the one you like. Applied suggestions keep their provenance:
+1. Click **Draft release notes**. The range starts at your latest tag.
+2. Read the changes under **Needs review** first: open *What changed*, check the commits, and
+   **Approve** the line, **Edit** it, or leave the change out.
+3. For weak wording, click **Reword** (or reword every change from the **...** menu), then
+   **Use this** on the suggestion you like. Applied suggestions keep their provenance:
    provider, model, prompt hash, tone and time.
-4. **Apply** to the CHANGELOG and/or the release file. The files are ordinary Markdown in
-   your repository, so review the diff and commit as usual.
+4. Write the notes to **CHANGELOG.md** and/or the **Release file**. The files are ordinary
+   Markdown in your repository, so review the diff and commit as usual.
 
-Every action is the same as a CLI command: Accept is `verlato draft review --status
-accepted`, applying a suggestion is `verlato draft suggest --id`, and so on.
+Every action is the same as a CLI command: Approve is `verlato draft review --status
+accepted`, using a suggestion is `verlato draft suggest --id`, and so on.
 
 ## Commands
 
-All are in the Command Palette under **Verlato:**.
+All are in the Command Palette under **Verlato:**. Commands that act on one change ask which
+change when run from the palette.
 
 | Command | What it does |
 |---|---|
-| Open Control | show the Control view |
-| View Activity | show the Activity view |
-| Scan Repository | build the draft for the current range |
-| Preview Release Notes | open the preview panel |
-| Refresh Repository Activity | reload branches, tags, commits and releases |
-| Refresh | reload the draft |
-| Apply to CHANGELOG / Apply to Release File | write the draft to the `changelog` / `github-release` target |
-| Mark Item Ready / Mark Item Needs Review / Accept Item | set an item's review status |
-| Hide Item / Unhide Item | leave an item out of (or put it back into) the rendered notes |
-| Edit Item Summary / Reset Item Summary | replace an item's summary / clear the edit and go back to the generated one |
-| Suggest Item Summary | ask the model for a summary for one item |
-| Preview Model Prompt | show the exact prompt for one item (`draft prompt`); calls no model |
-| Change AI Model | choose the provider and model |
-| Open Commit | show a commit |
-| Show Service Info | which `verlato` executable is used, where it was looked for, the service status, engine and model |
-| Show IntentumDiff Engine Status | `verlato doctor engine` |
+| Draft Release Notes | draft for the range in the Release Notes view |
+| Draft Release Notes for a Range... | pick where to start and the version name, then draft |
+| Preview Release Notes | open the preview panel (drafting first if needed) |
+| Write Notes to CHANGELOG / Write Notes to Release File | write the draft to the `changelog` / `github-release` target |
+| Refresh | reload tags, branches and commits, and the draft |
+| Reload Draft | read the draft again for the current range |
+| Open Release Notes / Show Activity Log | show that view |
+| Approve a Change... / Mark a Change as Ready... / Mark a Change as Needs Review... | set a change's review status |
+| Leave a Change Out of the Notes... / Put a Hidden Change Back... | leave a change out of (or put it back into) the written notes |
+| Edit the Wording of a Change... / Reset the Wording of a Change... | replace a change's line / go back to the generated one |
+| Suggest Wording for a Change... | ask the model for wording for one change |
+| Show the Model Prompt for a Change... | show the exact prompt for one change (`draft prompt`); calls no model |
+| Choose AI Model... | choose where suggested wording comes from (and the Ollama model name) |
+| Discard Review Decisions... | clear unpublished review state  |
+| Open Settings / Get Started | the extension's settings / the walkthrough |
+| Show Diagnostics | which `verlato` executable is used, where it was looked for, the service status, engine and model |
+| Check IntentumDiff Engine | `verlato doctor engine` |
 | Start MCP Server | run `verlato serve` in a terminal (see [The MCP server](mcp.md)) |
+| Download Runtime | download the native runtime again |
 
 ## Settings
 
-All settings are under **Verlato** in the Settings editor. The extension passes them to
+All settings are under **Verlato** in the Settings editor, grouped as *Verlato*, *Model*,
+*Wording*, *Privacy* and *Suggestion Performance*. The extension passes them to
 `verlato` as [environment variables](../reference/environment.md), so they override
 `verlato.json`.
 
@@ -189,13 +226,19 @@ All settings are under **Verlato** in the Settings editor. The extension passes 
 | `verlato.telemetry.includeReasoningPayloads` | `false` | show provider-exposed reasoning text |
 | `verlato.telemetry.redactPayloads` | `true` | redact likely secrets from payloads |
 | `verlato.telemetry.debugModelLogPath` | (empty) | append model telemetry to this JSONL file |
-| `verlato.notifications.successLevel` | `visible` | `quiet` keeps success messages inside the views |
+| `verlato.appearance` | `verlato` | `verlato` uses Verlato's own colours; `editor` follows the VS Code colour theme |
+| `verlato.notifications.successLevel` | `visible` | `quiet` never shows success notifications; with `visible` they appear only when the Release Notes view is not on screen |
 
 ## When something goes wrong
 
-- **"IntentumDiff ... parser bundle was not found":** the notification offers **Install
-  IntentumDiff** (opens a terminal with `pip install --upgrade verlato` ready to run) or
-  **Use Git Engine** (switches `verlato.diffEngine` to `git` for the workspace).
-- **The status bar says the service is unavailable:** the extension falls back to running
-  one command per action. Check `verlato.cliPath`, then **Show Service Info**.
+Errors appear at the top of the Release Notes view with what happened, what to do, and
+buttons that do it; the raw error text is one click away under *Error text*.
+
+- **"This folder is not a git repository":** **Initialize repository** or open another folder.
+- **"Ollama is not answering":** start Ollama, or **Choose a different model**. The draft is
+  unaffected; only suggested wording needs a model.
+- **"The IntentumDiff engine could not start":** **Download runtime** again, or **Check
+  engine**. From a notification, **Use Git Engine** switches `verlato.diffEngine` to `git` for
+  the workspace.
+- **"Verlato's runtime is not installed":** **Download runtime**, or set `verlato.cliPath`.
 - More in [Troubleshooting](troubleshooting.md).
