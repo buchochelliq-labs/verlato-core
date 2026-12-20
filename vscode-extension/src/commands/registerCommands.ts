@@ -484,6 +484,7 @@ async function changeModelSettings(
   }
 
   let model = current.model;
+  let suggestionModel = current.suggestionModel;
   if (picked.id === "ollama") {
     const nextModel = await vscode.window.showInputBox({
       title: "Choose AI model",
@@ -495,14 +496,29 @@ async function changeModelSettings(
       return;
     }
     model = nextModel.trim();
+    // A separate suggestion model, when one is configured, is what Reword actually uses, so
+    // choosing a model here must not leave it silently pointing at the old one.
+    const override = current.suggestionModel.trim();
+    if (override && override !== model) {
+      const useNew = { label: `Use ${model} for suggested wording too`, detail: `Clears the separate suggestion model (${override}).` };
+      const keep = { label: `Keep ${override} for suggested wording`, detail: `${model} is used for everything else a model does.` };
+      const choice = await vscode.window.showQuickPick([useNew, keep], {
+        title: "Choose AI model",
+        placeHolder: `A separate suggestion model is configured: ${override}`,
+      });
+      if (!choice) {
+        return;
+      }
+      suggestionModel = choice === useNew ? "" : override;
+    }
   }
 
-  await client.updateModelSettings({ provider: picked.id, model });
+  await client.updateModelSettings({ provider: picked.id, model, suggestionModel });
   await client.initialize();
   treeProvider.refresh(undefined, undefined, client.getModelSettings());
   await handleNotificationAction(
     await showSuccessNotification(
-      `Suggested wording now comes from ${picked.label}${picked.id === "ollama" ? ` (${model})` : ""}.`,
+      `Suggested wording now comes from ${picked.label}${picked.id === "ollama" ? ` (${suggestionModel.trim() || model})` : ""}.`,
       "Open Verlato",
     ),
   );
