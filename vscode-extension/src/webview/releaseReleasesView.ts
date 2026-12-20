@@ -65,6 +65,7 @@ export class ReleaseReleasesViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     this.view.webview.html = buildReleaseReleasesHtml({
+      appearance: vscode.workspace.getConfiguration("verlato").get<string>("appearance", "verlato"),
       document: this.document,
       overview: this.overview,
       suggestions: this.suggestions,

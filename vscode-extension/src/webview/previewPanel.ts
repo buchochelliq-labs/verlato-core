@@ -5,6 +5,15 @@ import { DraftDocument } from "../client/types";
 export class PreviewPanel {
   private panel: vscode.WebviewPanel | undefined;
 
+  /** Refresh the preview if it is open, without opening it or taking focus. */
+  update(document: DraftDocument): void {
+    if (!this.panel) {
+      return;
+    }
+    this.panel.title = `Verlato Preview: ${document.version}`;
+    this.panel.webview.html = this.renderHtml(document);
+  }
+
   show(document: DraftDocument): void {
     if (!this.panel) {
       this.panel = vscode.window.createWebviewPanel(

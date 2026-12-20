@@ -11,6 +11,17 @@ interface ReleaseViewState {
   getDocument(): DraftDocument | undefined;
 }
 
+/** What the commands need from the Release Notes view, which owns the range and the draft. */
+export interface ReleaseNotesController {
+  draft(range?: DraftRangeRequest, showPreview?: boolean): Promise<void>;
+  preview(): Promise<void>;
+  refreshAll(): Promise<void>;
+  reloadDraft(): Promise<void>;
+  applyTo(target: "changelog" | "github-release"): Promise<void>;
+  discardReviewDecisions(): Promise<void>;
+  useRef(ref: string, slot: "base" | "head"): void;
+}
+
 type DraftItemNode = { item: DraftItem };
 
 interface GitExtension {
@@ -47,109 +58,81 @@ export function registerCommands(
   client: VerlatoClient,
   treeProvider: ReleaseViewState,
   previewPanel: PreviewPanel,
-  mcpServer?: McpServerController,
+  mcpServer: McpServerController | undefined,
+  releaseNotes: ReleaseNotesController,
 ): void {
+  const itemCommand = (
+    command: string,
+    placeHolder: string,
+    filter: (item: DraftItem) => boolean,
+    run: (node: DraftItemNode) => Promise<void>,
+  ) => vscode.commands.registerCommand(command, async (node?: DraftItemNode) => {
+    const target = node ?? await pickDraftItem(treeProvider.getDocument(), placeHolder, filter);
+    if (target) {
+      await run(target);
+    }
+  });
+  const setStatus = (status: "needs-review" | "ready" | "accepted" | "hidden") =>
+    (node: DraftItemNode) => updateItemReviewState(client, treeProvider, previewPanel, node, { status });
+  const shown = (item: DraftItem) => !item.hidden;
+
   context.subscriptions.push(
-    vscode.commands.registerCommand("verlato.scanRepository", async () => {
+    vscode.commands.registerCommand("verlato.scanRepository", () => releaseNotes.draft()),
+    vscode.commands.registerCommand("verlato.draftForRange", async () => {
       const request = await promptForRange(client);
-      if (!request) {
-        return;
+      if (request) {
+        await releaseNotes.draft(request);
       }
-      const document = await client.getDraft(request);
-      const overview = await client.getRepositoryOverview();
-      treeProvider.refresh(document, overview, client.getModelSettings());
-      await handleNotificationAction(
-        await showSuccessNotification(`Verlato loaded ${document.item_count} item(s).`, "Open Verlato", "View Activity"),
-      );
     }),
-    vscode.commands.registerCommand("verlato.previewReleaseNotes", async () => {
-      const request = await promptForRange(client);
-      if (!request) {
-        return;
+    vscode.commands.registerCommand("verlato.previewReleaseNotes", () => releaseNotes.preview()),
+    vscode.commands.registerCommand("verlato.refreshRepository", () => releaseNotes.refreshAll()),
+    vscode.commands.registerCommand("verlato.refreshItems", () => releaseNotes.reloadDraft()),
+    vscode.commands.registerCommand("verlato.applyToChangelog", () => releaseNotes.applyTo("changelog")),
+    vscode.commands.registerCommand("verlato.applyToReleaseFile", () => releaseNotes.applyTo("github-release")),
+    vscode.commands.registerCommand("verlato.clearWorkingState", () => releaseNotes.discardReviewDecisions()),
+    vscode.commands.registerCommand("verlato.openCommit", async (target?: string | { sha?: string }) => {
+      await openCommit(typeof target === "string" ? target : target?.sha);
+    }),
+    vscode.commands.registerCommand("verlato.useAsBase", async (node?: { ref?: string }) => {
+      if (node?.ref) {
+        releaseNotes.useRef(node.ref, "base");
+        await releaseNotes.draft();
       }
-      const document = await client.getDraft(request);
-      const overview = await client.getRepositoryOverview();
-      treeProvider.refresh(document, overview, client.getModelSettings());
-      previewPanel.show(document);
-      await handleNotificationAction(
-        await showSuccessNotification(`Verlato previewed ${document.item_count} item(s).`, "Open Verlato", "View Activity"),
-      );
     }),
-    vscode.commands.registerCommand("verlato.refreshRepository", async () => {
-      const overview = await client.getRepositoryOverview();
-      treeProvider.refresh(undefined, overview, client.getModelSettings());
-      await handleNotificationAction(
-        await showSuccessNotification(
-          `Verlato found ${overview.branches.length} branch(es), ${overview.tags.length} tag(s), and ${overview.unpublishedCount} unpublished item(s).`,
-          "Open Verlato",
-          "View Activity",
-        ),
-      );
-    }),
-    vscode.commands.registerCommand("verlato.applyToChangelog", async () => {
-      const request = await promptForRange(client);
-      if (!request) {
-        return;
+    vscode.commands.registerCommand("verlato.useAsHead", async (node?: { ref?: string }) => {
+      if (node?.ref) {
+        releaseNotes.useRef(node.ref, "head");
+        await releaseNotes.draft();
       }
-      const result = await client.applyDraft(request, "changelog");
-      await showApplyNotification(client, request, previewPanel, result.path);
     }),
-    vscode.commands.registerCommand("verlato.applyToReleaseFile", async () => {
-      const request = await promptForRange(client);
-      if (!request) {
-        return;
-      }
-      const result = await client.applyDraft(request, "github-release");
-      await showApplyNotification(client, request, previewPanel, result.path);
-    }),
-    vscode.commands.registerCommand("verlato.refreshItems", async () => {
-      treeProvider.refresh(undefined, undefined, client.getModelSettings());
-    }),
-    vscode.commands.registerCommand("verlato.openCommit", async (sha?: string) => {
-      await openCommit(sha);
-    }),
-    vscode.commands.registerCommand("verlato.markItemReady", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { status: "ready" });
-    }),
-    vscode.commands.registerCommand("verlato.markItemNeedsReview", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { status: "needs-review" });
-    }),
-    vscode.commands.registerCommand("verlato.hideItem", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { status: "hidden" });
-    }),
-    vscode.commands.registerCommand("verlato.editItemSummary", async (node?: DraftItemNode) => {
-      if (!node) {
-        return;
-      }
+    itemCommand("verlato.acceptItem", "Approve which change?", (item) => shown(item) && item.status !== "accepted", setStatus("accepted")),
+    itemCommand("verlato.markItemReady", "Mark which change as ready?", (item) => shown(item) && item.status !== "ready", setStatus("ready")),
+    itemCommand("verlato.markItemNeedsReview", "Mark which change as needs review?", (item) => shown(item) && item.status !== "needs-review", setStatus("needs-review")),
+    itemCommand("verlato.hideItem", "Leave which change out of the notes?", shown, setStatus("hidden")),
+    itemCommand("verlato.unhideItem", "Put which change back into the notes?", (item) => item.hidden, setStatus("needs-review")),
+    itemCommand("verlato.editItemSummary", "Edit the wording of which change?", shown, async (node) => {
       const summary = await vscode.window.showInputBox({
-        prompt: `Edited summary for ${node.item.title}`,
+        title: "Edit release note wording",
+        prompt: `The line for “${node.item.title}” as it will appear in the notes`,
         value: node.item.edited_summary ?? node.item.summary,
+        validateInput: (value) => value.trim() ? undefined : "The line cannot be empty. Leave the change out of the notes instead.",
       });
-      if (summary === undefined) {
-        return;
+      if (summary !== undefined) {
+        await updateItemReviewState(client, treeProvider, previewPanel, node, { summary: summary.trim() });
       }
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { summary });
     }),
-    vscode.commands.registerCommand("verlato.suggestItemSummary", async (node?: DraftItemNode) => {
-      await suggestItemSummary(client, treeProvider, previewPanel, node);
-    }),
-    vscode.commands.registerCommand("verlato.requestModelInput", async (node?: DraftItemNode) => {
-      await requestModelInput(client, treeProvider, previewPanel, node);
-    }),
-    vscode.commands.registerCommand("verlato.acceptItem", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { status: "accepted" });
-    }),
-    vscode.commands.registerCommand("verlato.unhideItem", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { status: "needs-review" });
-    }),
-    vscode.commands.registerCommand("verlato.resetItemSummary", async (node?: DraftItemNode) => {
-      await updateItemReviewState(client, treeProvider, previewPanel, node, { summary: "" });
-    }),
+    itemCommand("verlato.resetItemSummary", "Go back to the generated wording for which change?", (item) => Boolean(item.edited_summary), (node) =>
+      updateItemReviewState(client, treeProvider, previewPanel, node, { summary: "" })),
+    itemCommand("verlato.suggestItemSummary", "Suggest wording for which change?", shown, (node) =>
+      suggestItemSummary(client, treeProvider, previewPanel, node)),
+    itemCommand("verlato.requestModelInput", "Show the model prompt for which change?", () => true, (node) =>
+      requestModelInput(client, treeProvider, previewPanel, node)),
     vscode.commands.registerCommand("verlato.showServiceInfo", async () => {
-      void vscode.window.showInformationMessage(
-        client.getDiagnosticInfo(),
-        { modal: true },
-      );
+      const info = client.getDiagnosticInfo();
+      const action = await vscode.window.showInformationMessage("Verlato diagnostics", { modal: true, detail: info }, "Copy");
+      if (action === "Copy") {
+        await vscode.env.clipboard.writeText(info);
+      }
     }),
     vscode.commands.registerCommand("verlato.showSemanticEngine", async () => {
       await showSemanticEngineStatus(client);
@@ -160,14 +143,61 @@ export function registerCommands(
     vscode.commands.registerCommand("verlato.changeModel", async () => {
       await changeModelSettings(client, treeProvider);
     }),
+    vscode.commands.registerCommand("verlato.openSettings", async () => {
+      await vscode.commands.executeCommand("workbench.action.openSettings", `@ext:${context.extension.id}`);
+    }),
+    vscode.commands.registerCommand("verlato.openWalkthrough", async () => {
+      await vscode.commands.executeCommand("workbench.action.openWalkthrough", `${context.extension.id}#verlato.getStarted`, false);
+    }),
   );
+}
+
+const STATUS_NAMES: Record<string, string> = {
+  "needs-review": "Needs review",
+  ready: "Ready",
+  accepted: "Approved",
+  edited: "Edited",
+  hidden: "Left out",
+};
+
+/** Ask which change a command applies to, when it was run from the Command Palette. */
+async function pickDraftItem(
+  document: DraftDocument | undefined,
+  placeHolder: string,
+  filter: (item: DraftItem) => boolean,
+): Promise<DraftItemNode | undefined> {
+  if (!document) {
+    const action = await vscode.window.showInformationMessage(
+      "There is no draft yet. Draft release notes first, then pick a change.",
+      "Draft Release Notes",
+    );
+    if (action === "Draft Release Notes") {
+      await vscode.commands.executeCommand("verlato.scanRepository");
+    }
+    return undefined;
+  }
+  const items = document.sections.flatMap((section) => section.items.filter(filter).map((item) => ({ section: section.title, item })));
+  if (!items.length) {
+    void vscode.window.showInformationMessage("No change in this draft fits that action.");
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(
+    items.map(({ section, item }) => ({
+      label: item.summary,
+      description: `${section}, ${STATUS_NAMES[item.hidden ? "hidden" : item.status] ?? item.status}`,
+      detail: item.title,
+      item,
+    })),
+    { title: `Verlato: ${document.version}`, placeHolder, matchOnDescription: true, matchOnDetail: true },
+  );
+  return picked ? { item: picked.item } : undefined;
 }
 
 async function showSemanticEngineStatus(client: VerlatoClient): Promise<void> {
   const status = await client.getEngineStatus();
   if (status.engine === "git") {
     const action = await vscode.window.showInformationMessage(
-      "Verlato is using the legacy git text-patch engine. Switch to IntentumDiff for semantic release-note evidence.",
+      "Verlato is reading plain git patches. Switch to IntentumDiff so it understands which functions and classes changed.",
       "Use IntentumDiff",
     );
     if (action === "Use IntentumDiff") {
@@ -177,7 +207,7 @@ async function showSemanticEngineStatus(client: VerlatoClient): Promise<void> {
   }
   if (status.available) {
     void vscode.window.showInformationMessage(
-      `Verlato is powered by IntentumDiff ${status.version ?? ""}. Commit reviews are cached in ${status.semantic_cache_path ?? ".verlato_semantic_cache.json"}.`,
+      `IntentumDiff ${status.version ?? ""} is working. Reviewed commits are remembered in ${status.semantic_cache_path ?? ".verlato_semantic_cache.json"}.`,
     );
     return;
   }
@@ -190,8 +220,8 @@ async function startMcpServer(mcpServer: McpServerController | undefined): Promi
   const status = await mcpServer?.start();
   const action = await vscode.window.showInformationMessage(
     status?.state === "running"
-      ? "Verlato MCP is running in a terminal. For VS Code/Copilot MCP, keep .vscode/mcp.json enabled so the MCP host can launch its own attached server."
-      : "Verlato MCP can be launched from the control view when the MCP controller is available.",
+      ? "The Verlato MCP server is running in a terminal. Copilot and other MCP clients start their own copy from .vscode/mcp.json, so keep that file in place."
+      : "The MCP server could not be started from this window.",
     "Open mcp.json",
   );
   if (action === "Open mcp.json") {
@@ -213,7 +243,7 @@ async function openCommit(sha: string | undefined): Promise<void> {
   try {
     const git = await getWorkspaceGitRepository();
     if (!git) {
-      await vscode.window.showWarningMessage("VS Code Git is not available for this workspace.");
+      await vscode.window.showWarningMessage("VS Code's Git extension is not available in this workspace, so the commit cannot be opened.");
       return;
     }
     const { api, repository } = git;
@@ -301,7 +331,7 @@ async function suggestItemSummary(
     const preview = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Suggesting descriptions for "${node.item.title}"`,
+        title: `Asking the model to reword “${node.item.title}”`,
         cancellable: false,
       },
       async () => client.previewDraftSuggestions(request, node.item.id),
@@ -310,8 +340,8 @@ async function suggestItemSummary(
     const picked = await vscode.window.showQuickPick(
       suggestions.map((summary, index) => ({ label: summary, description: index === 0 ? "best" : undefined })),
       {
-        title: suggestions.length === 1 ? "Review Verlato suggestion" : "Choose Verlato suggestion",
-        placeHolder: suggestions.length === 1 ? "Apply the generated description" : "Pick a generated description to apply",
+        title: "Suggested wording",
+        placeHolder: suggestions.length === 1 ? "Press Enter to use this wording, Esc to keep the current one" : "Pick the wording to use, or Esc to keep the current one",
       },
     );
     if (!picked) {
@@ -346,7 +376,7 @@ async function requestModelInput(
     const promptPreview = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Preparing model prompt for "${node.item.title}"`,
+        title: `Preparing the model prompt for “${node.item.title}”`,
         cancellable: false,
       },
       async () => client.getModelPrompt(request, node.item.id),
@@ -359,273 +389,139 @@ async function requestModelInput(
     return;
   }
   await handleNotificationAction(
-    await showSuccessNotification("Verlato opened the prompt preview and copied it to the clipboard.", "View Activity"),
+    await showSuccessNotification("The prompt is open beside your editor and copied to the clipboard. Nothing was sent to a model."),
   );
 }
 
 async function promptForRange(client: VerlatoClient): Promise<DraftRangeRequest | undefined> {
   const overview = await client.getRepositoryOverview();
+  const custom = { label: "$(edit) Type a ref...", description: "any tag, branch or commit", ref: "" };
   const refPick = await vscode.window.showQuickPick(
     [
-      ...overview.tags.slice(0, 10).map((tag) => ({ label: tag.name, description: "tag" })),
-      ...overview.branches.slice(0, 10).map((branch) => ({ label: branch.name, description: "branch" })),
+      ...overview.tags.slice(0, 10).map((tag) => ({ label: `$(tag) ${tag.name}`, description: "tag", ref: tag.name })),
+      ...overview.branches.slice(0, 10).map((branch) => ({ label: `$(git-branch) ${branch.name}`, description: "branch", ref: branch.name })),
       ...overview.commits.slice(0, 10).map((commit) => ({
-        label: commit.sha,
-        description: "commit",
-        detail: commit.subject,
+        label: `$(git-commit) ${commit.sha.slice(0, 7)}`,
+        description: commit.subject,
+        ref: commit.sha,
       })),
-      { label: "HEAD~10", description: "manual default" },
+      custom,
     ],
     {
-      title: "Verlato base ref",
-      placeHolder: "Pick the previous release tag, branch, or commit to compare from",
+      title: "Draft release notes (1 of 2)",
+      placeHolder: "Since which release? Pick where the previous release ended",
+      matchOnDescription: true,
     },
   );
-  const base = await vscode.window.showInputBox({
-    prompt: "Verlato base ref",
+  if (!refPick) {
+    return undefined;
+  }
+  const base = refPick.ref || await vscode.window.showInputBox({
+    title: "Draft release notes (1 of 2)",
+    prompt: "The tag, branch or commit where the previous release ended",
     placeHolder: "v1.0.0",
-    value: refPick?.label ?? "HEAD~10",
   });
   if (!base) {
     return undefined;
   }
-  const head = await vscode.window.showInputBox({
-    prompt: "Verlato head ref",
-    placeHolder: "HEAD",
-    value: "HEAD",
-  });
   const version = await vscode.window.showInputBox({
-    prompt: "Release note version",
-    placeHolder: "Unreleased",
+    title: "Draft release notes (2 of 2)",
+    prompt: "What is this release called? Notes cover everything up to your current commit (HEAD).",
+    placeHolder: "v1.1.0",
     value: "Unreleased",
   });
-  return {
-    base,
-    head: head || "HEAD",
-    version: version || "Unreleased",
-  };
+  if (version === undefined) {
+    return undefined;
+  }
+  return { base, head: "HEAD", version: version || "Unreleased" };
 }
 
+const PROVIDERS: { id: string; label: string; detail: string }[] = [
+  { id: "ollama", label: "Ollama", detail: "A model running on this machine. Nothing leaves it." },
+  { id: "github-copilot", label: "GitHub Models", detail: "Uses your GitHub sign-in from VS Code." },
+  { id: "claude-code", label: "Claude Code CLI", detail: "Uses the claude command-line tool installed on this machine." },
+  { id: "codex-cli", label: "Codex CLI", detail: "Uses the codex command-line tool installed on this machine." },
+  { id: "litellm", label: "LiteLLM", detail: "Any provider behind a LiteLLM endpoint you configured." },
+  { id: "plugin", label: "Model plugin", detail: "A Verlato model plugin installed alongside the runtime." },
+  { id: "configured", label: "From verlato.json", detail: "Whatever verlato.json or your environment variables say." },
+  { id: "stub", label: "No model", detail: "Keep Verlato's built-in wording. Reword will have nothing to suggest." },
+  { id: "mock", label: "Demo model", detail: "Fixed, fake answers. Useful for trying the workflow." },
+];
+
+/**
+ * Choose where suggested wording comes from: one pick, plus the model name for Ollama.
+ * Everything else about models (privacy, batching, prompt size) is in the Settings editor.
+ */
 async function changeModelSettings(
   client: VerlatoClient,
   treeProvider: ReleaseViewState,
 ): Promise<void> {
   const current = client.getModelSettings();
-  const provider = await vscode.window.showQuickPick(
-    ["ollama", "litellm", "plugin", "configured", "github-copilot", "codex-cli", "claude-code", "mock", "stub"],
+  const settingsItem = { label: "$(gear) More model settings...", detail: "Privacy, endpoint, timeouts, batching and prompt size.", id: "" };
+  const picked = await vscode.window.showQuickPick(
+    [
+      ...PROVIDERS.map((provider) => ({
+        label: provider.label,
+        description: provider.id === current.provider ? "current" : undefined,
+        detail: provider.detail,
+        id: provider.id,
+      })),
+      { label: "", kind: vscode.QuickPickItemKind.Separator, id: "" },
+      settingsItem,
+    ],
     {
-      title: "Verlato AI provider",
-      placeHolder: "Choose the provider used for summaries and classification assists",
+      title: "Choose AI model",
+      placeHolder: "Where should suggested wording come from? Drafting itself never needs a model.",
+      matchOnDetail: true,
     },
   );
-  if (!provider) {
+  if (!picked) {
+    return;
+  }
+  if (picked === settingsItem) {
+    await vscode.commands.executeCommand("workbench.action.openSettings", "verlato.modelProvider");
     return;
   }
 
   let model = current.model;
   let suggestionModel = current.suggestionModel;
-  let endpoint = current.endpoint;
-  let ollamaTimeoutSeconds = current.ollamaTimeoutSeconds;
-  if (provider === "ollama") {
+  if (picked.id === "ollama") {
     const nextModel = await vscode.window.showInputBox({
-      prompt: "Ollama model",
+      title: "Choose AI model",
+      prompt: "Which Ollama model? It must already be pulled (see “ollama list”).",
       value: current.model || "gemma4:latest",
       placeHolder: "gemma4:latest",
     });
     if (!nextModel) {
       return;
     }
-    model = nextModel;
-    const nextSuggestionModel = await vscode.window.showInputBox({
-      prompt: "Ollama suggestion model (empty uses the main model)",
-      value: current.suggestionModel,
-      placeHolder: nextModel,
-    });
-    if (nextSuggestionModel === undefined) {
-      return;
+    model = nextModel.trim();
+    // A separate suggestion model, when one is configured, is what Reword actually uses, so
+    // choosing a model here must not leave it silently pointing at the old one.
+    const override = current.suggestionModel.trim();
+    if (override && override !== model) {
+      const useNew = { label: `Use ${model} for suggested wording too`, detail: `Clears the separate suggestion model (${override}).` };
+      const keep = { label: `Keep ${override} for suggested wording`, detail: `${model} is used for everything else a model does.` };
+      const choice = await vscode.window.showQuickPick([useNew, keep], {
+        title: "Choose AI model",
+        placeHolder: `A separate suggestion model is configured: ${override}`,
+      });
+      if (!choice) {
+        return;
+      }
+      suggestionModel = choice === useNew ? "" : override;
     }
-    suggestionModel = nextSuggestionModel.trim();
-    const nextEndpoint = await vscode.window.showInputBox({
-      prompt: "Ollama chat endpoint",
-      value: current.endpoint || "http://127.0.0.1:11434/api/chat",
-    });
-    if (!nextEndpoint) {
-      return;
-    }
-    endpoint = nextEndpoint;
-    const timeoutRaw = await vscode.window.showInputBox({
-      prompt: "Ollama request timeout in seconds",
-      value: String(current.ollamaTimeoutSeconds),
-      validateInput: (value) => {
-        const parsed = Number(value);
-        return Number.isFinite(parsed) && parsed >= 1 ? undefined : "Enter a number of seconds greater than 0.";
-      },
-    });
-    if (timeoutRaw === undefined) {
-      return;
-    }
-    ollamaTimeoutSeconds = Number(timeoutRaw);
   }
 
-  const maxRaw = await vscode.window.showInputBox({
-    prompt: "Maximum grouped changes before LLM calls are disabled (-1 disables the guard)",
-    value: String(current.maxModelItems),
-    validateInput: (value) => Number.isInteger(Number(value)) ? undefined : "Enter an integer.",
-  });
-  if (maxRaw === undefined) {
-    return;
-  }
-
-  const suggestionCountRaw = await vscode.window.showInputBox({
-    prompt: "Number of suggestions to generate per item (1-5)",
-    value: String(current.suggestionCount),
-    validateInput: (value) => {
-      const parsed = Number(value);
-      return Number.isInteger(parsed) && parsed >= 1 && parsed <= 5 ? undefined : "Enter an integer from 1 to 5.";
-    },
-  });
-  if (suggestionCountRaw === undefined) {
-    return;
-  }
-  const suggestionParallelismRaw = await vscode.window.showInputBox({
-    prompt: "Maximum suggestions to generate in parallel (1-8)",
-    value: String(current.suggestionParallelism),
-    validateInput: (value) => {
-      const parsed = Number(value);
-      return Number.isInteger(parsed) && parsed >= 1 && parsed <= 8 ? undefined : "Enter an integer from 1 to 8.";
-    },
-  });
-  if (suggestionParallelismRaw === undefined) {
-    return;
-  }
-  const suggestionBatchSizeRaw = await vscode.window.showInputBox({
-    prompt: "Maximum uncached Ollama suggestion items per request (1-5)",
-    value: String(current.suggestionBatchSize),
-    validateInput: (value) => {
-      const parsed = Number(value);
-      return Number.isInteger(parsed) && parsed >= 1 && parsed <= 5 ? undefined : "Enter an integer from 1 to 5.";
-    },
-  });
-  if (suggestionBatchSizeRaw === undefined) {
-    return;
-  }
-  const suggestionStrategy = await vscode.window.showQuickPick(
-    ["auto", "single", "paired", "full-diff-json", "tool-retrieval"],
-    {
-      title: "Suggestion strategy",
-      placeHolder: "Choose how Verlato sends suggestion evidence to the model",
-    },
-  );
-  if (!suggestionStrategy) {
-    return;
-  }
-  const modelPrivacy = await vscode.window.showQuickPick(
-    ["metadata-only", "local-summary-then-ai", "trusted-provider-patch"],
-    {
-      title: "AI privacy mode",
-      placeHolder: "Choose what evidence providers may receive",
-    },
-  );
-  if (!modelPrivacy) {
-    return;
-  }
-  const allowRemotePatches = modelPrivacy === "trusted-provider-patch"
-    ? (await vscode.window.showWarningMessage(
-      "Trusted-provider-patch can send raw source patches to the selected provider. Continue only if this destination is approved for source code.",
-      { modal: true },
-      "Allow Remote Patches",
-      "Keep Metadata Only",
-    )) === "Allow Remote Patches"
-    : false;
-  if (modelPrivacy === "trusted-provider-patch" && !allowRemotePatches) {
-    return;
-  }
-  const suggestionPromptProfile = await vscode.window.showQuickPick(
-    ["conservative", "lean", "minimal"],
-    {
-      title: "Suggestion prompt profile",
-      placeHolder: "Choose how much evidence to send for suggestion prompts",
-    },
-  );
-  if (!suggestionPromptProfile) {
-    return;
-  }
-  const commitIntentChoice = await vscode.window.showQuickPick(
-    ["disabled", "enabled"],
-    {
-      title: "Commit intent inference",
-      placeHolder: "Optionally infer conventional metadata for low-signal commits before grouping",
-    },
-  );
-  if (!commitIntentChoice) {
-    return;
-  }
-  const adaptiveChoice = await vscode.window.showQuickPick(
-    ["disabled", "enabled"],
-    {
-      title: "Adaptive suggestion recommendations",
-      placeHolder: "Show opt-in performance recommendations without applying them",
-    },
-  );
-  if (!adaptiveChoice) {
-    return;
-  }
-  const suggestionTone = await vscode.window.showQuickPick(
-    ["release-note", "concise", "technical", "customer-facing"],
-    {
-      title: "Suggestion tone",
-      placeHolder: "Choose the writing style for generated summaries",
-    },
-  );
-  if (!suggestionTone) {
-    return;
-  }
-
-  await client.updateModelSettings({
-    provider,
-    model,
-    suggestionModel,
-    endpoint,
-    ollamaTimeoutSeconds,
-    maxModelItems: Number(maxRaw),
-    suggestionCount: Number(suggestionCountRaw),
-    suggestionParallelism: Number(suggestionParallelismRaw),
-    suggestionBatchSize: Number(suggestionBatchSizeRaw),
-    suggestionStrategy,
-    modelPrivacy,
-    allowRemotePatches,
-    commitIntentInference: commitIntentChoice === "enabled",
-    suggestionPromptProfile,
-    suggestionAdaptiveRecommendations: adaptiveChoice === "enabled",
-    suggestionTone,
-  });
+  await client.updateModelSettings({ provider: picked.id, model, suggestionModel });
   await client.initialize();
   treeProvider.refresh(undefined, undefined, client.getModelSettings());
   await handleNotificationAction(
     await showSuccessNotification(
-      `Verlato model set to ${provider}${provider === "ollama" ? ` / ${model}` : ""}.`,
+      `Suggested wording now comes from ${picked.label}${picked.id === "ollama" ? ` (${suggestionModel.trim() || model})` : ""}.`,
       "Open Verlato",
     ),
   );
-}
-
-async function showApplyNotification(
-  client: VerlatoClient,
-  request: DraftRangeRequest,
-  previewPanel: PreviewPanel,
-  resultPath: string,
-): Promise<void> {
-  await handleNotificationAction(await showSuccessNotification(`Updated ${resultPath}`, "Open File", "Preview", "View Activity"), {
-    "Open File": async () => {
-      const folder = vscode.workspace.workspaceFolders?.[0];
-      const uri = folder ? vscode.Uri.joinPath(folder.uri, resultPath) : vscode.Uri.file(resultPath);
-      const document = await vscode.workspace.openTextDocument(uri);
-      await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside, true);
-    },
-    Preview: async () => {
-      previewPanel.show(await client.getDraft(request));
-    },
-  });
 }
 
 async function updateItemReviewState(
@@ -650,7 +546,7 @@ async function updateItemReviewState(
   await client.reviewDraftItem(request, node.item.id, update);
   const nextDocument = await client.getDraft(request);
   treeProvider.refresh(nextDocument);
-  previewPanel.show(nextDocument);
+  previewPanel.update(nextDocument);
 }
 
 async function showPromptPreview(promptPreview: DraftPromptPreview): Promise<void> {
@@ -673,7 +569,7 @@ async function showPromptPreview(promptPreview: DraftPromptPreview): Promise<voi
     ``,
     promptPreview.prompt,
     ``,
-    `Verlato does not send this prompt automatically. Use it manually with your preferred model.`,
+    `Verlato has not sent this prompt anywhere. It is here so you can see exactly what a model would receive.`,
   ].join("\n");
   await vscode.env.clipboard.writeText(promptPreview.prompt);
   const document = await vscode.workspace.openTextDocument({

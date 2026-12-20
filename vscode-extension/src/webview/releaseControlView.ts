@@ -41,6 +41,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
   private busy = false;
   private statusMessage: string | undefined;
   private errorMessage: string | undefined;
+  private lastAppliedPath: string | undefined;
+  private defaultsLoaded = false;
   private pendingRender: NodeJS.Timeout | undefined;
   private pendingSuggestionWarm: SuggestionWarmRequest | undefined;
   private suggestionWarmTimer: NodeJS.Timeout | undefined;
@@ -124,6 +126,83 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     this.render();
   }
 
+  getRange(): DraftRangeRequest {
+    return { ...this.range };
+  }
+
+  /** Counts for the status bar: changes waiting for review, and changes that will be written. */
+  getReviewSummary(): { needsReview: number; publishable: number } | undefined {
+    if (!this.document) {
+      return undefined;
+    }
+    const items = this.document.sections.flatMap((section) => section.items).filter((item) => !item.hidden);
+    return {
+      needsReview: items.filter((item) => item.status === "needs-review").length,
+      publishable: items.length,
+    };
+  }
+
+  /** Show the view and draft notes for the current range (or the one given). */
+  async draft(range?: DraftRangeRequest, showPreview = false): Promise<void> {
+    await vscode.commands.executeCommand("verlato.control.focus");
+    if (range) {
+      this.range = { ...range };
+      this.defaultsLoaded = true;
+    } else {
+      await this.ensureDefaultRange();
+    }
+    await this.scan(showPreview);
+  }
+
+  /** Open the full preview, drafting first when nothing has been drafted yet. */
+  async preview(): Promise<void> {
+    if (this.document) {
+      this.previewPanel.show(this.document);
+      return;
+    }
+    await this.draft(undefined, true);
+  }
+
+  /** Reload tags, branches and commits, and the draft when there is one. */
+  async refreshAll(): Promise<void> {
+    await this.refreshRepository(true);
+    if (this.document && this.hasSelectedBase()) {
+      await this.scan(false);
+    }
+  }
+
+  async reloadDraft(): Promise<void> {
+    if (this.document && this.hasSelectedBase()) {
+      await this.scan(false);
+      return;
+    }
+    this.render();
+  }
+
+  async applyTo(target: "changelog" | "github-release"): Promise<void> {
+    await this.ensureDefaultRange();
+    await this.apply(target);
+  }
+
+  async discardReviewDecisions(): Promise<void> {
+    await this.clearWorkingState();
+  }
+
+  private async ensureDefaultRange(): Promise<void> {
+    if (this.defaultsLoaded || this.overview) {
+      return;
+    }
+    await this.refreshRepository(false);
+  }
+
+  /** Success toasts only matter when the view (which shows the same message) is not on screen. */
+  private async notifySuccess(message: string, ...actions: NotificationAction[]): Promise<NotificationAction | undefined> {
+    if (this.view?.visible) {
+      return undefined;
+    }
+    return showSuccessNotification(message, ...actions);
+  }
+
   private async handleMessage(message: ViewMessage): Promise<void> {
     if (message.type === "setRange") {
       this.range = {
@@ -146,6 +225,37 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       this.range = { ...this.range, [message.slot]: message.ref };
       this.cancelPendingSuggestionWarm();
       this.render();
+      return;
+    }
+    if (message.type === "render") {
+      this.render();
+      return;
+    }
+    if (message.type === "dismissNotice") {
+      this.statusMessage = undefined;
+      this.errorMessage = undefined;
+      this.lastAppliedPath = undefined;
+      this.render();
+      return;
+    }
+    if (message.type === "runCommand" && message.command) {
+      await this.runAllowedCommand(message.command, message.query);
+      return;
+    }
+    if (message.type === "openCommit" && message.sha) {
+      await vscode.commands.executeCommand("verlato.openCommit", message.sha);
+      return;
+    }
+    if (message.type === "openFile" && message.path) {
+      await this.openWorkspaceFile(message.path);
+      return;
+    }
+    if (message.type === "editSummary" && message.itemId && message.text) {
+      await this.editSummary(message.itemId, message.text);
+      return;
+    }
+    if (message.type === "resetSummary" && message.itemId) {
+      await this.editSummary(message.itemId, "");
       return;
     }
     if (message.type === "scan") {
@@ -182,12 +292,12 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     }
     if (message.type === "feedbackPositive" && message.itemId) {
       this.recordFeedback("suggestion_marked_useful", message.itemId, this.suggestionFeedbackMetadata(message.itemId));
-      this.statusMessage = `Recorded useful feedback for ${message.itemId}.`;
+      this.statusMessage = "Thanks. Marked that suggestion as useful.";
       this.render();
     }
     if (message.type === "feedbackNegative" && message.itemId) {
       this.recordFeedback("suggestion_marked_not_useful", message.itemId, this.suggestionFeedbackMetadata(message.itemId));
-      this.statusMessage = `Recorded not useful feedback for ${message.itemId}.`;
+      this.statusMessage = "Thanks. Marked that suggestion as not useful.";
       this.render();
     }
     if (message.type === "applySuggestion" && message.itemId && message.suggestionIndex !== undefined) {
@@ -226,8 +336,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
         const status = await this.mcpServer.start();
         this.mcpServerStatus = status;
         this.statusMessage = status.state === "running"
-          ? "Verlato MCP server started from the control view."
-          : `Verlato MCP server status: ${status.label}.`;
+          ? "The MCP server is running in a terminal."
+          : `MCP server: ${status.label}.`;
         this.render();
         return;
       }
@@ -258,7 +368,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
 
   private async scan(showPreview: boolean): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -269,8 +379,12 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.runBusy(async () => {
       const document = await this.client.getDraft(this.range);
       const overview = await this.client.getRepositoryOverview();
-      this.statusMessage = `Loaded ${document.item_count} draft item(s) from ${document.base_ref}..${document.head_ref}.`;
-      successMessage = `Verlato loaded ${document.item_count} draft item(s).`;
+      const count = document.item_count;
+      this.lastAppliedPath = undefined;
+      this.statusMessage = count
+        ? `Drafted ${count} ${count === 1 ? "change" : "changes"} from ${document.base_ref} to ${document.head_ref}. Review them, then write the notes to a file.`
+        : undefined;
+      successMessage = `Verlato drafted ${count} ${count === 1 ? "change" : "changes"}.`;
       this.suggestions = undefined;
       this.refresh(document, overview, this.client.getModelSettings());
       if (showPreview) {
@@ -279,11 +393,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     });
     if (successMessage) {
       await handleNotificationAction(
-        await showSuccessNotification(
-          successMessage,
-          showPreview ? "View Activity" : "Open Verlato",
-          showPreview ? "Open Verlato" : "View Activity",
-        ),
+        await this.notifySuccess(successMessage, "Open Verlato"),
       );
     }
   }
@@ -303,45 +413,49 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     return confirmed === "Send Patch Evidence";
   }
 
-  private async refreshRepository(showToast: boolean): Promise<void> {
+  private async refreshRepository(announce: boolean): Promise<void> {
     let successMessage: string | undefined;
     await this.runBusy(async () => {
       const overview = await this.client.getRepositoryOverview();
+      this.defaultsLoaded = true;
       if (this.range.base === "HEAD~10" && overview.tags[0]?.name) {
         this.range = { ...this.range, base: overview.tags[0].name };
+      } else if (this.range.base === "HEAD~10" && overview.commits.length > 0 && overview.commits.length <= 10) {
+        // A young repository has no tag and fewer than ten commits: start at its first commit
+        // instead of a ref that does not exist.
+        this.range = { ...this.range, base: overview.commits[overview.commits.length - 1].sha };
       }
-      this.statusMessage = `Repository activity loaded: ${overview.commits.length} recent commit(s), ${overview.branches.length} branch(es), ${overview.tags.length} tag(s).`;
+      if (announce) {
+        this.statusMessage = `Up to date: ${overview.tags.length} ${overview.tags.length === 1 ? "tag" : "tags"}, ${overview.branches.length} ${overview.branches.length === 1 ? "branch" : "branches"}, ${overview.commits.length} recent ${overview.commits.length === 1 ? "commit" : "commits"}.`;
+        successMessage = this.statusMessage;
+      }
       this.refresh(undefined, overview, this.client.getModelSettings());
-      if (showToast) {
-        successMessage = `Verlato found ${overview.branches.length} branch(es), ${overview.tags.length} tag(s), and ${overview.unpublishedCount} unpublished item(s).`;
-      }
-    });
+    }, { quiet: !announce });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Open Verlato", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Open Verlato"));
     }
   }
 
   private async apply(target: "changelog" | "github-release"): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
     let resultPath: string | undefined;
     await this.runBusy(async () => {
       const result = await this.client.applyDraft(this.range, target);
-      resultPath = result.path;
+      resultPath = this.workspaceRelative(result.path);
+      this.lastAppliedPath = resultPath;
+      this.statusMessage = `Wrote ${this.range.version || "the notes"} to ${resultPath}. Check the change in Source Control and commit it.`;
     });
     if (resultPath) {
       const appliedPath = resultPath;
       await handleNotificationAction(
-        await showSuccessNotification(`Updated ${appliedPath}`, "Open File", "Preview", "View Activity"),
+        await this.notifySuccess(`Verlato wrote the notes to ${appliedPath}.`, "Open File", "Preview"),
         {
           "Open File": async () => {
-            const folder = vscode.workspace.workspaceFolders?.[0];
-            const uri = folder ? vscode.Uri.joinPath(folder.uri, appliedPath) : vscode.Uri.file(appliedPath);
-            const document = await vscode.workspace.openTextDocument(uri);
-            await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside, true);
+            await this.openWorkspaceFile(appliedPath);
           },
           Preview: async () => {
             const document = await this.client.getDraft(this.range);
@@ -354,11 +468,14 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
 
   private async clearWorkingState(): Promise<void> {
     const confirmed = await vscode.window.showWarningMessage(
-      "Clear unpublished Verlato draft and review state? Published release markers will be preserved.",
-      { modal: true },
-      "Clear Working State",
+      "Discard your review decisions?",
+      {
+        modal: true,
+        detail: "Approvals, edited wording and left-out changes for notes that are not published yet will be forgotten. Releases you already published are kept, and no file in your repository changes.",
+      },
+      "Discard",
     );
-    if (confirmed !== "Clear Working State") {
+    if (confirmed !== "Discard") {
       return;
     }
     let successMessage: string | undefined;
@@ -367,34 +484,34 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       const document = this.hasSelectedBase() ? await this.client.getDraft(this.range) : undefined;
       const overview = await this.client.getRepositoryOverview();
       this.suggestions = undefined;
-      this.statusMessage = `Cleared ${result.removed_working_items} working item(s); preserved ${result.preserved_published_items} published item(s).`;
+      this.statusMessage = `Discarded review decisions for ${result.removed_working_items} ${result.removed_working_items === 1 ? "change" : "changes"}. ${result.preserved_published_items} published ${result.preserved_published_items === 1 ? "note was" : "notes were"} kept.`;
       successMessage = this.statusMessage;
       this.refresh(document, overview, this.client.getModelSettings());
     });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Open Verlato", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Open Verlato"));
     }
   }
 
   private async clearSuggestionCache(): Promise<void> {
     const confirmed = await vscode.window.showWarningMessage(
-      "Clear cached Verlato suggestions for this workspace?",
-      { modal: true },
-      "Clear Suggestion Cache",
+      "Clear saved suggestions for this workspace?",
+      { modal: true, detail: "The next time you ask for wording, the model is asked again." },
+      "Clear",
     );
-    if (confirmed !== "Clear Suggestion Cache") {
+    if (confirmed !== "Clear") {
       return;
     }
     let successMessage: string | undefined;
     await this.runBusy(async () => {
       const result = await this.client.clearSuggestionCache();
-      this.statusMessage = `Cleared ${result.removed_entries} cached suggestion entr${result.removed_entries === 1 ? "y" : "ies"}.`;
+      this.statusMessage = `Cleared ${result.removed_entries} saved ${result.removed_entries === 1 ? "suggestion" : "suggestions"}.`;
       successMessage = this.statusMessage;
       this.suggestions = undefined;
       this.refresh(undefined, undefined, this.client.getModelSettings());
     });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Open Verlato", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Open Verlato"));
     }
   }
 
@@ -403,12 +520,12 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.runBusy(async () => {
       const result = await this.client.diagnoseOllama();
       this.ollamaDoctor = result;
-      this.statusMessage = `Ollama health: ${result.summary.status} (${result.summary.bottleneck}).`;
+      this.statusMessage = `Ollama check: ${result.summary.status} (${String(result.summary.bottleneck).replace(/_/g, " ")}). Details are under “Wording and model”.`;
       successMessage = this.statusMessage;
       this.render();
     }, { errorActions: ["View Activity", "Change Model"] });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Open Verlato", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Open Verlato"));
     }
   }
 
@@ -418,19 +535,19 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       const result = await this.client.warmupOllama();
       this.ollamaDoctor = result;
       this.statusMessage = result.summary.warmed_up
-        ? `Ollama warmup completed (${result.summary.bottleneck}).`
-        : `Ollama warmup finished with ${result.summary.status}.`;
+        ? "The model is loaded and ready."
+        : `Warm-up finished with status ${result.summary.status}.`;
       successMessage = this.statusMessage;
       this.render();
     }, { errorActions: ["View Activity", "Change Model"] });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Open Verlato", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Open Verlato"));
     }
   }
 
   private async suggest(itemId?: string, cacheMode: "default" | "refresh-cache" = "default"): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -445,8 +562,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
         this.suggestions = partial;
         if (partial.items.length) {
           this.statusMessage = itemId
-            ? "Generated a partial suggestion."
-            : `Generated suggestions for ${partial.items.length} item(s) so far.`;
+            ? "A first suggestion is in."
+            : `Suggestions for ${partial.items.length} ${partial.items.length === 1 ? "change" : "changes"} so far.`;
         }
         this.render();
         this.onDidRefresh?.(this.document, this.overview, this.modelSettings, this.suggestions);
@@ -455,21 +572,24 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       this.onDidRefresh?.(this.document, this.overview, this.modelSettings, this.suggestions);
       const generatedCount = suggestions.items[0]?.suggestions.length ?? 0;
       const batchCount = suggestions.batch_count ?? 1;
-      this.statusMessage = itemId
-        ? generatedCount === 1 ? "Generated one suggested description." : `Generated ${generatedCount} suggestions.`
-        : batchCount > 1
-          ? `Generated suggestions for ${suggestions.items.length} item(s) in ${batchCount} batch(es).`
-          : `Generated suggestions for ${suggestions.items.length} item(s).`;
+      const changes = `${suggestions.items.length} ${suggestions.items.length === 1 ? "change" : "changes"}`;
+      this.statusMessage = !suggestions.items.length
+        ? "The model returned no suggestion. Try again, or choose a different model."
+        : itemId
+          ? generatedCount === 1 ? "Suggested wording is ready. Use it or dismiss it on the change." : `${generatedCount} suggestions are ready on the change.`
+          : batchCount > 1
+            ? `Suggested wording is ready for ${changes} (${batchCount} batches).`
+            : `Suggested wording is ready for ${changes}.`;
       successMessage = this.statusMessage;
     }, { errorActions: ["View Activity", "Change Model"] });
     if (successMessage) {
-      await handleNotificationAction(await showSuccessNotification(successMessage, "Review Suggestions", "View Activity"));
+      await handleNotificationAction(await this.notifySuccess(successMessage, "Review Suggestions"));
     }
   }
 
   private async inferConventionalCommit(sha: string): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -491,19 +611,19 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       }
       this.conventionalCommitErrors = nextErrors;
       await vscode.env.clipboard.writeText(draft.message);
-      this.statusMessage = `Inferred and copied conventional commit for ${(draft.sha || sha).slice(0, 7)}.`;
+      this.statusMessage = `Suggested a commit message for ${(draft.sha || sha).slice(0, 7)} and copied it to the clipboard.`;
       this.render();
     }, { errorActions: ["View Activity", "Change Model"] });
     if (draft) {
       await handleNotificationAction(
-        await showSuccessNotification("Inferred conventional commit.", "Open Verlato", "View Activity"),
+        await this.notifySuccess("Verlato suggested a commit message and copied it.", "Open Verlato"),
       );
     }
   }
 
   private async inferAllConventionalCommits(): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -512,7 +632,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     }
     const shas = this.currentDraftCommitShas();
     if (!shas.length) {
-      this.statusMessage = "No draft commits to infer.";
+      this.statusMessage = "This draft has no commits to suggest messages for.";
       this.render();
       return;
     }
@@ -521,7 +641,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     let finished = false;
     await this.runBusy(async () => {
       for (const sha of shas) {
-        this.statusMessage = `Inferring conventional commit ${completed + failed + 1} of ${shas.length} (${sha.slice(0, 7)}).`;
+        this.statusMessage = `Suggesting commit message ${completed + failed + 1} of ${shas.length} (${sha.slice(0, 7)}).`;
         this.render();
         try {
           const draft = await this.client.draftConventionalCommit(this.range, sha);
@@ -551,20 +671,20 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
         this.render();
       }
       this.statusMessage = failed
-        ? `Inferred ${completed} conventional commit(s); ${failed} failed.`
-        : `Inferred ${completed} conventional commit(s).`;
+        ? `Suggested ${completed} commit ${completed === 1 ? "message" : "messages"}; ${failed} failed. Open “Commits” on a change to see them.`
+        : `Suggested ${completed} commit ${completed === 1 ? "message" : "messages"}. Open “Commits” on a change to see them.`;
       finished = true;
     }, { errorActions: ["View Activity", "Change Model"] });
     if (finished) {
       await handleNotificationAction(
-        await showSuccessNotification(this.statusMessage || "Inferred conventional commits.", "Open Verlato", "View Activity"),
+        await this.notifySuccess(this.statusMessage || "Verlato suggested commit messages.", "Open Verlato"),
       );
     }
   }
 
   private async applySuggestion(itemId: string, suggestionIndex: number): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -597,9 +717,9 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       });
       this.skipSuggestion(itemId, false);
       const document = await this.client.getDraft(this.range);
-      this.statusMessage = `Applied suggestion for ${itemId}.`;
+      this.statusMessage = "Used the suggested wording.";
       this.refresh(document, undefined, this.client.getModelSettings());
-      this.previewPanel.show(document);
+      this.previewPanel.update(document);
     });
   }
 
@@ -658,29 +778,79 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     this.cancelPendingSuggestionWarm();
     await this.client.updateModelSettings({ suggestionTone: tone });
     this.modelSettings = this.client.getModelSettings();
-    this.statusMessage = `Suggestion tone set to ${tone}.`;
+    this.statusMessage = `New suggestions will use the ${tone} tone.`;
     this.render();
     this.scheduleSuggestionCacheWarm();
   }
 
   private async markItem(itemId: string, status: "needs-review" | "ready" | "accepted" | "hidden"): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
     await this.runBusy(async () => {
       await this.client.reviewDraftItem(this.range, itemId, { status });
       const document = await this.client.getDraft(this.range);
-      this.statusMessage = `Updated ${itemId}.`;
+      this.statusMessage = undefined;
       this.refresh(document, undefined, this.client.getModelSettings());
-      this.previewPanel.show(document);
+      this.previewPanel.update(document);
     });
+  }
+
+  private async editSummary(itemId: string, summary: string): Promise<void> {
+    if (!this.hasSelectedBase()) {
+      return;
+    }
+    await this.runBusy(async () => {
+      await this.client.reviewDraftItem(this.range, itemId, { summary });
+      const document = await this.client.getDraft(this.range);
+      this.statusMessage = summary ? undefined : "Went back to the generated wording.";
+      this.refresh(document, undefined, this.client.getModelSettings());
+      this.previewPanel.update(document);
+    });
+  }
+
+  private workspaceRelative(filePath: string): string {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root || !filePath.startsWith(root)) {
+      return filePath;
+    }
+    return filePath.slice(root.length).replace(/^[\\/]+/, "") || filePath;
+  }
+
+  private async openWorkspaceFile(relativePath: string): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const absolute = /^([a-zA-Z]:[\\/]|[\\/])/.test(relativePath);
+    const uri = folder && !absolute ? vscode.Uri.joinPath(folder.uri, relativePath) : vscode.Uri.file(relativePath);
+    const document = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(document, { preview: false });
+  }
+
+  private async runAllowedCommand(command: string, query?: string): Promise<void> {
+    const allowed = new Set([
+      "verlato.openActivity",
+      "verlato.openSettings",
+      "verlato.openWalkthrough",
+      "verlato.downloadRuntime",
+      "verlato.showSemanticEngine",
+      "verlato.showServiceInfo",
+      "git.init",
+      "vscode.openFolder",
+    ]);
+    if (!allowed.has(command)) {
+      return;
+    }
+    if (command === "verlato.openSettings" && query) {
+      await vscode.commands.executeCommand("workbench.action.openSettings", query);
+      return;
+    }
+    await vscode.commands.executeCommand(command);
   }
 
   private async openPrompt(itemId: string): Promise<void> {
     if (!this.hasSelectedBase()) {
-      this.statusMessage = "No base refs selected.";
+      this.statusMessage = "Pick where the release starts under “Since” first.";
       this.render();
       return;
     }
@@ -718,8 +888,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.client.updateModelSettings({ includePromptPayloads: next });
     this.modelSettings = this.client.getModelSettings();
     this.statusMessage = next
-      ? "Prompt and response payloads will be shown for new model requests."
-      : "Prompt payloads are hidden for new model requests.";
+      ? "From now on the Activity Log shows the full text sent to and received from the model."
+      : "The Activity Log no longer shows model prompts.";
     this.render();
   }
 
@@ -728,8 +898,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.client.updateModelSettings({ includeReasoningPayloads: next });
     this.modelSettings = this.client.getModelSettings();
     this.statusMessage = next
-      ? "Provider reasoning payloads will be available in collapsed details for new model requests."
-      : "Provider reasoning payloads are hidden for new model requests.";
+      ? "From now on the model's reasoning is shown when the provider exposes it."
+      : "The model's reasoning is hidden.";
     this.render();
   }
 
@@ -738,8 +908,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.client.updateModelSettings({ redactPayloads: next });
     this.modelSettings = this.client.getModelSettings();
     this.statusMessage = next
-      ? "Model telemetry payload redaction is enabled for new requests."
-      : "Model telemetry payload redaction is disabled for new requests.";
+      ? "Likely secrets are hidden in logged prompts."
+      : "Logged prompts are no longer redacted. Turn this back on when you finish debugging.";
     this.render();
   }
 
@@ -748,13 +918,13 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     await vscode.env.clipboard.writeText(text);
-    this.statusMessage = `Copied ${label || "payload"} to clipboard.`;
+    this.statusMessage = `Copied the ${label || "text"} to the clipboard.`;
     this.render();
   }
 
   private async runBusy(
     task: () => Promise<void>,
-    options: { errorActions?: NotificationAction[] } = {},
+    options: { errorActions?: NotificationAction[]; quiet?: boolean } = {},
   ): Promise<void> {
     let errorNotificationMessage: string | undefined;
     this.busy = true;
@@ -765,7 +935,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message === "Verlato command cancelled.") {
-        this.statusMessage = "Stopped current Verlato command.";
+        this.statusMessage = "Stopped.";
       } else {
         this.errorMessage = message;
         errorNotificationMessage = message;
@@ -774,7 +944,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       this.busy = false;
       this.render();
     }
-    if (errorNotificationMessage) {
+    // The view shows the error with what to do next; a toast is only for when it is out of sight.
+    if (errorNotificationMessage && !options.quiet && !this.view?.visible) {
       const actions = options.errorActions ?? ["View Activity"];
       await handleNotificationAction(await showErrorNotification(errorNotificationMessage, ...actions));
     }
@@ -784,7 +955,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     if (!this.busy) {
       return;
     }
-    this.statusMessage = "Stopping current Verlato command...";
+    this.statusMessage = "Stopping…";
     this.client.cancelActiveCommands();
     this.render();
   }
@@ -835,20 +1006,20 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
   }
 
   private async runSuggestionWarm(request: SuggestionWarmRequest): Promise<void> {
-    this.statusMessage = "Warming suggestion cache...";
+    this.statusMessage = "Preparing suggestions in the background…";
     this.render();
     try {
       const result = await this.client.warmDraftSuggestionCache(request.range);
       const current = this.buildSuggestionWarmRequest();
       if (current?.signature === request.signature) {
         this.lastSuggestionWarmSignature = request.signature;
-        this.statusMessage = `Suggestion cache warmed for ${result.items.length} item(s).`;
+        this.statusMessage = `Suggestions are prepared for ${result.items.length} ${result.items.length === 1 ? "change" : "changes"}.`;
         this.render();
       }
     } catch {
       const current = this.buildSuggestionWarmRequest();
       if (current?.signature === request.signature) {
-        this.statusMessage = "Suggestion cache warm did not complete; Suggest will retry normally.";
+        this.statusMessage = "Preparing suggestions did not finish. Asking for wording will still work.";
         this.render();
       }
     } finally {
@@ -913,7 +1084,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
   }
 
   private cancelRequest(requestId: number): void {
-    this.statusMessage = `Stopping request ${requestId}...`;
+    this.statusMessage = "Stopping…";
     this.client.cancelCommand(requestId);
     this.render();
   }
@@ -948,6 +1119,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     this.view.webview.html = buildReleaseControlHtml({
+      appearance: vscode.workspace.getConfiguration("verlato").get<string>("appearance", "verlato"),
       document: this.document,
       overview: this.overview,
       modelSettings: this.modelSettings,
@@ -961,6 +1133,7 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       requests: this.requests,
       statusMessage: this.statusMessage,
       errorMessage: this.errorMessage,
+      lastAppliedPath: this.lastAppliedPath,
     }, {
       webviewElementsScriptUri: this.view.webview.asWebviewUri(
         vscode.Uri.joinPath(this.extensionUri, "media", "vendor", "vscode-elements.bundled.js"),
@@ -995,6 +1168,9 @@ type ViewMessage = {
   text?: string;
   label?: string;
   tone?: string;
+  command?: string;
+  query?: string;
+  path?: string;
 };
 
 interface SuggestionWarmRequest {

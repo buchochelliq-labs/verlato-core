@@ -16,21 +16,23 @@ review are routed to **needs-review**.
 > or GitHub Copilot through Verlato's MCP server, or a model of your choice, local by
 > default.
 
-![A changeset with its semantic review in the Control view](media/semantic-review.png)
+![A change with what Verlato found in the code, in the Release Notes view](media/semantic-review.png)
 
 ## Features
 
-- **Control view:** pick a base and head, generate the draft, and review every changeset with
-  its semantic review, commits and confidence. Accept, edit or hide items.
-- **Model suggestions:** ask a model (local Ollama by default; or LiteLLM, GitHub Models, the
-  Codex or Claude Code CLIs, or a plugin) for better wording, in the tone you choose, then
-  apply the one you like. Models see the semantic diff, never raw patches, unless you allow
-  it.
-- **Conventional Commits:** infer a Conventional Commit message for any commit from its diff.
-- **Apply:** write the notes to `CHANGELOG.md` or a release file in one click.
-- **Releases, Activity and Sources views:** the rendered notes, live request and model
-  activity, and the tags, branches, commits and releases a range can start from.
-- **MCP:** start Verlato's MCP server for Copilot agent mode from the Control view.
+- **Release Notes view:** one button drafts the notes since your latest tag. Review each
+  change with what Verlato found in the code; **Approve** it, **Edit** the line in place, or
+  leave it out. A progress bar shows what still needs review.
+- **Reword:** ask a model (local Ollama by default; or GitHub Models, the Codex or Claude Code
+  CLIs, LiteLLM, or a plugin) for better wording in the tone you choose, and use the suggestion
+  you like. Models see the semantic diff, never raw patches, unless you allow it.
+- **Write:** add the release to `CHANGELOG.md` or a release file in one click.
+- **Conventional Commits:** suggest a Conventional Commit message for any commit from its diff.
+- **Releases, Repository and Activity Log views:** the notes as they will be written, the tags,
+  branches and commits a range can start from, and every command and model call.
+- **MCP:** start Verlato's MCP server for Copilot agent mode.
+- Verlato's own colours by default; set `verlato.appearance` to `editor` to follow your VS Code
+  theme, light or dark.
 
 > **Pre-Release.** Verlato 0.2.1 is a pre-release (it runs Verlato 0.2.0-beta.2). Choose
 > *Install Pre-Release Version* on this page.
@@ -42,16 +44,18 @@ none on `PATH`, it downloads the bundle for your platform (Linux x64/arm64, macO
 from the matching [GitHub release](https://github.com/buchochelliq-labs/verlato-core/releases),
 checks it against the release's `SHA256SUMS`, and keeps it in its storage. To manage it
 yourself, `pip install --pre verlato-core` or set **`verlato.cliPath`**, and turn off
-`verlato.runtime.autoDownload`. Run **Verlato: Show IntentumDiff Engine Status** to check the
+`verlato.runtime.autoDownload`. Run **Verlato: Check IntentumDiff Engine** to check the
 installation, and **Verlato: Download Runtime** to download it again.
 
 ## Getting started
 
 1. Open a git repository and click the Verlato icon in the activity bar.
-2. Choose the base (for example your latest tag) and head, set the version, and click
-   **Generate release notes**.
-3. Review the changesets, starting with those in **needs-review**.
-4. Apply to the **CHANGELOG** or the **Release file**.
+2. Click **Draft release notes**. The range starts at your latest tag; change **Since**,
+   **Up to** or the version name first if you need to.
+3. Review the changes, starting with **Needs review**.
+4. Write the notes to **CHANGELOG.md** or the **Release file**.
+
+**Verlato: Get Started** opens a short walkthrough.
 
 ## Settings
 
@@ -66,6 +70,7 @@ The most useful settings:
 | `verlato.ollamaModel` | `gemma4:latest` | the Ollama model |
 | `verlato.modelPrivacy` | `metadata-only` | what models may see |
 | `verlato.suggestionTone` | `release-note` | `release-note`, `concise`, `technical` or `customer-facing` |
+| `verlato.appearance` | `verlato` | `verlato` colours, or `editor` to follow the VS Code theme |
 
 Every setting and command is described in the
 [VS Code extension guide](https://buchochelliq-labs.github.io/verlato-core/guide/vscode/).

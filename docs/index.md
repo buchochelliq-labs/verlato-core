@@ -23,7 +23,7 @@ only reformats code is flagged as a contradiction.
     Codex, GitHub Copilot or any other [MCP client](guide/mcp.md), or a
     [model of your choice](guide/models.md), local by default.
 
-![The Verlato Control view in VS Code](assets/screenshots/vscode-control.png){ width="420" align="right" }
+![The Verlato Release Notes view in VS Code](assets/screenshots/vscode-control.png){ width="420" align="right" }
 
 You can use Verlato in three ways, all backed by the same native program:
 

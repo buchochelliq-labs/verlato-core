@@ -52,7 +52,7 @@ Any client that launches stdio servers can use this shape:
 ```
 
 The extension's **Verlato: Start MCP Server** command runs `verlato serve` in a terminal and
-shows its status in the Control view. Clients that launch their own server (all of the above)
+shows its status in the Release Notes view (under *Wording and model*). Clients that launch their own server (all of the above)
 do not need it; to check a connected client, call `verlato_service_health`.
 
 ## Tools

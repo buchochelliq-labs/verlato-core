@@ -118,11 +118,21 @@ async function main() {
   client.dispose();
 
   const vendor = path.join(ROOT, "vscode-extension", "media", "vendor", "vscode-elements.bundled.js");
+  const assets = { webviewElementsScriptUri: `file://${vendor}` };
+  const controlHtml = markup.buildReleaseControlHtml({ document, overview, modelSettings, range, busy: false, requests }, assets);
   const pages = {
-    "vscode-control": themed(markup.buildReleaseControlHtml({
-      document, overview, modelSettings, range, busy: false, suggestions, requests,
-      statusMessage: `Loaded ${document.item_count} release-note items for ${range.base}..${range.head}.`,
-    }, { webviewElementsScriptUri: `file://${vendor}` })),
+    // What a new user sees: nothing drafted yet.
+    "vscode-welcome": themed(markup.buildReleaseControlHtml({
+      overview, modelSettings, range: { ...range, version: "Unreleased" }, busy: false, requests: [],
+    }, assets)),
+    "vscode-control": themed(controlHtml),
+    // The same view with "verlato.appearance": "editor", in a light VS Code theme.
+    "vscode-control-light": themed(
+      markup.buildReleaseControlHtml({ appearance: "editor", document, overview, modelSettings, range, busy: false, requests }, assets),
+      undefined,
+      "light",
+    ),
+    "vscode-suggestions": themed(markup.buildReleaseControlHtml({ document, overview, modelSettings, range, busy: false, suggestions, requests }, assets)),
     "vscode-releases": themed(markup.buildReleaseReleasesHtml({ document, overview, suggestions })),
     "vscode-activity": themed(markup.buildReleaseActivityHtml({ requests })),
   };
@@ -133,31 +143,42 @@ async function main() {
 
   const sources = new ReleaseSourcesProvider();
   sources.refresh(overview);
-  pages["vscode-sources"] = sideBarFrame("Sources", renderTree(sources));
+  pages["vscode-sources"] = sideBarFrame("Repository", renderTree(sources));
 
   const { chromium } = require("playwright");
   const browser = await chromium.launch();
   // `page` is the HTML to load; `prepare` opens details before the capture; `element` clips the
   // capture to one element instead of the viewport.
   const shots = [
-    { name: "vscode-control", width: 520, height: 1240 },
+    { name: "vscode-welcome", width: 420, height: 900 },
+    { name: "vscode-control", width: 420, height: 1000 },
+    { name: "vscode-control-light", width: 420, height: 1000 },
+    {
+      name: "vscode-suggestions",
+      width: 420,
+      height: 760,
+      prepare: () => {
+        document.querySelectorAll("article.item")[1].setAttribute("data-screenshot", "suggestion");
+      },
+      element: 'article.item[data-screenshot="suggestion"]',
+    },
     {
       name: "vscode-semantic-review",
       page: "vscode-control",
-      width: 520,
+      width: 420,
       height: 1400,
       prepare: () => {
         const item = document.querySelectorAll("article.item")[1];
         item.querySelector("details.semantic-evidence").open = true;
-        item.querySelector("details.changeset-commits").open = false;
+        item.querySelector("details.changeset-commits").open = true;
         item.setAttribute("data-screenshot", "semantic");
       },
       element: 'article.item[data-screenshot="semantic"]',
     },
-    { name: "vscode-releases", width: 520, height: 760 },
+    { name: "vscode-releases", width: 420, height: 620 },
     {
       name: "vscode-activity",
-      width: 520,
+      width: 420,
       height: 720,
       prepare: () => {
         const suggest = [...document.querySelectorAll("details.request")]

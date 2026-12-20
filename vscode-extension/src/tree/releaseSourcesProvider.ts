@@ -22,15 +22,15 @@ export class ReleaseSourcesProvider implements vscode.TreeDataProvider<SourceNod
 
   getChildren(element?: SourceNode): SourceNode[] {
     if (!this.overview) {
-      return [new EmptyNode("Refresh repository activity to load sources.")];
+      return [new EmptyNode("Reading the repository...")];
     }
     if (!element) {
       return [
-        new SourceGroupNode("PRs From Commits", "prs", this.prCommits().length),
+        new SourceGroupNode("Pull Requests", "prs", this.prCommits().length),
         new SourceGroupNode("Tags", "tags", this.overview.tags.length),
         new SourceGroupNode("Branches", "branches", this.overview.branches.length),
         new SourceGroupNode("Recent Commits", "commits", this.overview.commits.length),
-        new SourceGroupNode("Associated Releases", "releases", this.overview.releases.length + 1),
+        new SourceGroupNode("Releases", "releases", this.overview.releases.length + 1),
       ].filter((node) => node.count > 0);
     }
     if (element instanceof SourceGroupNode && element.kind === "prs") {
@@ -47,7 +47,7 @@ export class ReleaseSourcesProvider implements vscode.TreeDataProvider<SourceNod
     }
     if (element instanceof SourceGroupNode && element.kind === "releases") {
       return [
-        new ReleaseNode("Unpublished", this.overview.unpublishedCount, this.commitsForRelease(null).length),
+        new ReleaseNode("Not released yet", this.overview.unpublishedCount, this.commitsForRelease(null).length),
         ...this.overview.releases.map((release) => new ReleaseNode(
           release.version,
           release.itemCount,
@@ -56,9 +56,9 @@ export class ReleaseSourcesProvider implements vscode.TreeDataProvider<SourceNod
       ];
     }
     if (element instanceof ReleaseNode) {
-      const commits = this.commitsForRelease(element.version === "Unpublished" ? null : element.version);
+      const commits = this.commitsForRelease(element.version === "Not released yet" ? null : element.version);
       if (!commits.length) {
-        return [new EmptyNode("No recent commits found for this release association.")];
+        return [new EmptyNode("No recent commits belong to this release.")];
       }
       return commits.map((commit) => new CommitNode(commit, "commit"));
     }
@@ -78,14 +78,18 @@ class SourceGroupNode extends vscode.TreeItem {
   constructor(readonly labelText: string, readonly kind: string, readonly count: number) {
     super(labelText, vscode.TreeItemCollapsibleState.Expanded);
     this.description = String(count);
-    this.contextValue = `verlato.source.${kind}`;
+    this.contextValue = `verlato.source.group.${kind}`;
     this.iconPath = new vscode.ThemeIcon(groupIcon(kind));
   }
 }
 
 class RefNode extends vscode.TreeItem {
+  /** The git ref the range commands use. */
+  readonly ref: string;
+
   constructor(ref: RepositoryRef, kind: "branch" | "tag") {
     super(ref.name, vscode.TreeItemCollapsibleState.None);
+    this.ref = ref.name;
     this.description = ref.detail;
     this.tooltip = `${kind}: ${ref.name}${ref.detail ? `\n${ref.detail}` : ""}`;
     this.contextValue = `verlato.source.${kind}`;
@@ -94,8 +98,14 @@ class RefNode extends vscode.TreeItem {
 }
 
 class CommitNode extends vscode.TreeItem {
+  /** The git ref the range commands use. */
+  readonly ref: string;
+  readonly sha: string;
+
   constructor(commit: RepositoryCommit, kind: "commit" | "pull-request") {
-    super(kind === "pull-request" ? `PR #${commit.prNumber}` : commit.sha, vscode.TreeItemCollapsibleState.None);
+    super(kind === "pull-request" ? `PR #${commit.prNumber}` : commit.sha.slice(0, 7), vscode.TreeItemCollapsibleState.None);
+    this.ref = commit.sha;
+    this.sha = commit.sha;
     this.description = commit.release ? `released in ${commit.release}` : commit.subject;
     this.tooltip = [
       commit.subject,
@@ -117,9 +127,9 @@ class CommitNode extends vscode.TreeItem {
 class ReleaseNode extends vscode.TreeItem {
   constructor(readonly version: string, itemCount: number, commitCount: number) {
     super(version, commitCount > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-    this.description = `${itemCount} item(s)`;
-    this.contextValue = "verlato.source.release";
-    this.iconPath = new vscode.ThemeIcon(version === "Unpublished" ? "circle-slash" : "package");
+    this.description = `${itemCount} ${itemCount === 1 ? "note" : "notes"}`;
+    this.contextValue = "verlato.source.group.release";
+    this.iconPath = new vscode.ThemeIcon(version === "Not released yet" ? "circle-slash" : "package");
     this.tooltip = [
       `${version}: ${itemCount} release-note item(s)`,
       commitCount ? `${commitCount} recent commit(s) available to open.` : "No recent commits are currently mapped here.",

@@ -45,7 +45,8 @@
     "onCommand:verlato.unhideItem",
     "onCommand:verlato.resetItemSummary",
     "onCommand:verlato.showSemanticEngine",
-    "onCommand:verlato.downloadRuntime"
+    "onCommand:verlato.downloadRuntime",
+    "onView:verlato.welcome"
   ],
   "extensionDependencies": [
     "vscode.git"
@@ -64,407 +65,615 @@
     "views": {
       "verlato": [
         {
-          "id": "verlato.control",
-          "name": "Control",
-          "contextualTitle": "Verlato Control",
+          "id": "verlato.welcome",
+          "name": "Get Started",
+          "contextualTitle": "Verlato",
           "icon": "media/verlato.svg",
-          "type": "webview"
+          "when": "workspaceFolderCount == 0"
+        },
+        {
+          "id": "verlato.control",
+          "name": "Release Notes",
+          "contextualTitle": "Verlato Release Notes",
+          "icon": "media/verlato.svg",
+          "type": "webview",
+          "when": "workspaceFolderCount > 0"
         },
         {
           "id": "verlato.releases",
           "name": "Releases",
           "contextualTitle": "Verlato Releases",
           "icon": "media/verlato.svg",
-          "type": "webview"
-        },
-        {
-          "id": "verlato.activity",
-          "name": "Activity",
-          "contextualTitle": "Verlato Activity",
-          "icon": "media/verlato.svg",
-          "type": "webview"
+          "type": "webview",
+          "when": "workspaceFolderCount > 0",
+          "visibility": "collapsed"
         },
         {
           "id": "verlato.sources",
-          "name": "Sources",
-          "contextualTitle": "Verlato Sources",
-          "icon": "media/verlato.svg"
+          "name": "Repository",
+          "contextualTitle": "Verlato Repository",
+          "icon": "media/verlato.svg",
+          "when": "workspaceFolderCount > 0",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "verlato.activity",
+          "name": "Activity Log",
+          "contextualTitle": "Verlato Activity Log",
+          "icon": "media/verlato.svg",
+          "type": "webview",
+          "when": "workspaceFolderCount > 0",
+          "visibility": "collapsed"
         }
       ]
     },
     "commands": [
       {
-        "command": "verlato.openControl",
-        "title": "Verlato: Open Control"
-      },
-      {
-        "command": "verlato.openActivity",
-        "title": "Verlato: View Activity"
-      },
-      {
         "command": "verlato.scanRepository",
-        "title": "Verlato: Scan Repository"
+        "title": "Draft Release Notes",
+        "category": "Verlato",
+        "icon": "$(play)"
+      },
+      {
+        "command": "verlato.draftForRange",
+        "title": "Draft Release Notes for a Range...",
+        "category": "Verlato"
       },
       {
         "command": "verlato.previewReleaseNotes",
-        "title": "Verlato: Preview Release Notes"
-      },
-      {
-        "command": "verlato.refreshRepository",
-        "title": "Verlato: Refresh Repository Activity"
+        "title": "Preview Release Notes",
+        "category": "Verlato",
+        "icon": "$(open-preview)"
       },
       {
         "command": "verlato.applyToChangelog",
-        "title": "Verlato: Apply to CHANGELOG"
+        "title": "Write Notes to CHANGELOG",
+        "category": "Verlato",
+        "icon": "$(save)"
       },
       {
         "command": "verlato.applyToReleaseFile",
-        "title": "Verlato: Apply to Release File"
+        "title": "Write Notes to Release File",
+        "category": "Verlato",
+        "icon": "$(save-as)"
+      },
+      {
+        "command": "verlato.refreshRepository",
+        "title": "Refresh",
+        "category": "Verlato",
+        "icon": "$(refresh)"
       },
       {
         "command": "verlato.refreshItems",
-        "title": "Verlato: Refresh"
+        "title": "Reload Draft",
+        "category": "Verlato"
       },
       {
-        "command": "verlato.openCommit",
-        "title": "Verlato: Open Commit"
+        "command": "verlato.openControl",
+        "title": "Open Release Notes",
+        "category": "Verlato"
       },
       {
-        "command": "verlato.markItemReady",
-        "title": "Verlato: Mark Item Ready"
-      },
-      {
-        "command": "verlato.markItemNeedsReview",
-        "title": "Verlato: Mark Item Needs Review"
-      },
-      {
-        "command": "verlato.hideItem",
-        "title": "Verlato: Hide Item"
-      },
-      {
-        "command": "verlato.editItemSummary",
-        "title": "Verlato: Edit Item Summary"
-      },
-      {
-        "command": "verlato.suggestItemSummary",
-        "title": "Verlato: Suggest Item Summary"
-      },
-      {
-        "command": "verlato.requestModelInput",
-        "title": "Verlato: Preview Model Prompt"
-      },
-      {
-        "command": "verlato.showServiceInfo",
-        "title": "Verlato: Show Service Info"
-      },
-      {
-        "command": "verlato.startMcpServer",
-        "title": "Verlato: Start MCP Server"
-      },
-      {
-        "command": "verlato.changeModel",
-        "title": "Verlato: Change AI Model"
+        "command": "verlato.openActivity",
+        "title": "Show Activity Log",
+        "category": "Verlato",
+        "icon": "$(output)"
       },
       {
         "command": "verlato.acceptItem",
-        "title": "Verlato: Accept Item"
+        "title": "Approve a Change...",
+        "category": "Verlato"
       },
       {
-        "command": "verlato.unhideItem",
-        "title": "Verlato: Unhide Item"
+        "command": "verlato.editItemSummary",
+        "title": "Edit the Wording of a Change...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.suggestItemSummary",
+        "title": "Suggest Wording for a Change...",
+        "category": "Verlato"
       },
       {
         "command": "verlato.resetItemSummary",
-        "title": "Verlato: Reset Item Summary"
+        "title": "Reset the Wording of a Change...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.hideItem",
+        "title": "Leave a Change Out of the Notes...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.unhideItem",
+        "title": "Put a Hidden Change Back...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.markItemNeedsReview",
+        "title": "Mark a Change as Needs Review...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.markItemReady",
+        "title": "Mark a Change as Ready...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.requestModelInput",
+        "title": "Show the Model Prompt for a Change...",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.changeModel",
+        "title": "Choose AI Model...",
+        "category": "Verlato",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "verlato.startMcpServer",
+        "title": "Start MCP Server",
+        "category": "Verlato",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "verlato.clearWorkingState",
+        "title": "Discard Review Decisions...",
+        "category": "Verlato",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "verlato.openSettings",
+        "title": "Open Settings",
+        "category": "Verlato",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "verlato.openWalkthrough",
+        "title": "Get Started",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.showServiceInfo",
+        "title": "Show Diagnostics",
+        "category": "Verlato"
       },
       {
         "command": "verlato.showSemanticEngine",
-        "title": "Verlato: Show IntentumDiff Engine Status"
+        "title": "Check IntentumDiff Engine",
+        "category": "Verlato"
       },
       {
         "command": "verlato.downloadRuntime",
-        "title": "Verlato: Download Runtime"
+        "title": "Download Runtime",
+        "category": "Verlato"
+      },
+      {
+        "command": "verlato.openCommit",
+        "title": "Open Commit",
+        "category": "Verlato",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "verlato.useAsBase",
+        "title": "Draft Notes Since This",
+        "category": "Verlato",
+        "icon": "$(debug-step-out)"
+      },
+      {
+        "command": "verlato.useAsHead",
+        "title": "Draft Notes Up To This",
+        "category": "Verlato",
+        "icon": "$(debug-step-into)"
       }
     ],
-    "configuration": {
-      "title": "Verlato",
-      "properties": {
-        "verlato.cliPath": {
-          "type": "string",
-          "default": "verlato",
-          "description": "Path to the verlato executable. Leave as `verlato` to use a matching `verlato` on PATH or the runtime the extension downloads."
-        },
-        "verlato.runtime.autoDownload": {
-          "type": "boolean",
-          "default": true,
-          "description": "Download the native Verlato runtime for this extension's version from GitHub Releases (checked against the release's SHA256SUMS) when no `verlato` is configured or found on PATH."
-        },
-        "verlato.serviceMode": {
-          "type": "string",
-          "default": "auto",
-          "enum": [
-            "auto",
-            "cli"
-          ],
-          "description": "Use the built-in local stdio service for core editor flows when possible, or force direct CLI commands."
-        },
-        "verlato.diffEngine": {
-          "type": "string",
-          "default": "intentumdiff",
-          "enum": [
-            "intentumdiff",
-            "git"
-          ],
-          "enumDescriptions": [
-            "IntentumDiff semantic review: classifies every change as meaningful, refactoring, moved, or style-only and powers release-note evidence (requires `pip install --pre intentumdiff-python`).",
-            "Legacy text-patch evidence from git hunks and file paths only."
-          ],
-          "description": "Change-evidence engine that powers Verlato's release notes. IntentumDiff reviews each commit semantically; results are cached per commit."
-        },
-        "verlato.semanticParallelism": {
-          "type": "number",
-          "default": 0,
-          "minimum": 0,
-          "maximum": 16,
-          "description": "Worker processes for IntentumDiff commit reviews that are not cached yet. 0 picks a default from the CPU count."
-        },
-        "verlato.semanticCrossFile": {
-          "type": "boolean",
-          "default": false,
-          "description": "Ask IntentumDiff to detect symbols moved or renamed across files. Slower; large files may be skipped when they exceed the parser fuel budget."
-        },
-        "verlato.modelProvider": {
-          "type": "string",
-          "default": "ollama",
-          "enum": [
-            "configured",
-            "stub",
-            "mock",
-            "ollama",
-            "litellm",
-            "plugin",
-            "github-copilot",
-            "codex-cli",
-            "claude-code"
-          ],
-          "description": "Model provider override for LLM-assisted summaries and classifications. Use configured to honor verlato.json or environment variables."
-        },
-        "verlato.ollamaModel": {
-          "type": "string",
-          "default": "gemma4:latest",
-          "description": "Ollama model used when Verlato runs with the Ollama provider. Defaults to Google's latest Gemma family."
-        },
-        "verlato.ollamaSuggestionModel": {
-          "type": "string",
-          "default": "",
-          "description": "Optional smaller/faster Ollama model used only for AI suggestion generation. Empty means use the main Ollama model."
-        },
-        "verlato.ollamaEndpoint": {
-          "type": "string",
-          "default": "http://127.0.0.1:11434/api/chat",
-          "description": "Ollama chat endpoint used by Verlato."
-        },
-        "verlato.ollamaTimeoutSeconds": {
-          "type": "number",
-          "default": 120,
-          "minimum": 1,
-          "description": "Timeout in seconds for each Ollama model request."
-        },
-        "verlato.ollamaStreamResponses": {
-          "type": "boolean",
-          "default": true,
-          "description": "Stream Ollama response chunks into the Verlato request timeline while preserving the final model response."
-        },
-        "verlato.maxModelItems": {
-          "type": "number",
-          "default": 25,
-          "minimum": -1,
-          "description": "Maximum grouped changes in a scan before Verlato disables LLM calls to avoid fanout. Use -1 to disable the guard."
-        },
-        "verlato.suggestionCount": {
-          "type": "number",
-          "default": 1,
-          "minimum": 1,
-          "maximum": 5,
-          "description": "Number of AI description suggestions to generate for each release item."
-        },
-        "verlato.suggestionParallelism": {
-          "type": "number",
-          "default": 2,
-          "minimum": 1,
-          "maximum": 8,
-          "description": "Maximum AI suggestion requests Verlato may run at once for draft suggest in VS Code."
-        },
-        "verlato.suggestionBatchSize": {
-          "type": "number",
-          "default": 5,
-          "minimum": 1,
-          "maximum": 5,
-          "description": "Maximum uncached Ollama suggestion items Verlato may ask for in one structured model request."
-        },
-        "verlato.suggestionStrategy": {
-          "type": "string",
-          "default": "auto",
-          "enum": [
-            "auto",
-            "single",
-            "paired",
-            "full-diff-json",
-            "tool-retrieval"
-          ],
-          "description": "Suggestion generation strategy. Auto uses privacy-filtered metadata-only prompts by default and enables patch-backed modes only when privacy settings allow it."
-        },
-        "verlato.modelPrivacy": {
-          "type": "string",
-          "default": "metadata-only",
-          "enum": [
-            "metadata-only",
-            "local-summary-then-ai",
-            "trusted-provider-patch"
-          ],
-          "description": "Controls what AI providers may receive. Metadata-only sends sanitized ChangeSummary evidence. Local-summary-then-ai allows local providers to inspect patches. Trusted-provider-patch allows raw patches for explicitly approved providers."
-        },
-        "verlato.allowRemotePatches": {
-          "type": "boolean",
-          "default": false,
-          "description": "Explicitly allow trusted-provider-patch mode for remote providers. Leave disabled unless your team approves sending raw patches to the configured provider."
-        },
-        "verlato.commitIntentInference": {
-          "type": "boolean",
-          "default": false,
-          "description": "Infer conventional commit intent for low-signal commits before grouping. This may add model calls."
-        },
-        "verlato.suggestionAutoWarmCache": {
-          "type": "boolean",
-          "default": false,
-          "description": "Warm the local suggestion cache in the background after loading a draft when using Ollama."
-        },
-        "verlato.suggestionPromptProfile": {
-          "type": "string",
-          "default": "conservative",
-          "enum": [
-            "conservative",
-            "lean",
-            "minimal"
-          ],
-          "description": "Prompt budget profile used for AI suggestion prompts."
-        },
-        "verlato.suggestionAdaptiveRecommendations": {
-          "type": "boolean",
-          "default": false,
-          "description": "Show opt-in adaptive suggestion performance recommendations without applying them."
-        },
-        "verlato.suggestionTone": {
-          "type": "string",
-          "default": "release-note",
-          "enum": [
-            "release-note",
-            "concise",
-            "technical",
-            "customer-facing"
-          ],
-          "description": "Tone preset used when generating AI description suggestions."
-        },
-        "verlato.styleGuidance": {
-          "type": "string",
-          "default": "",
-          "description": "Optional project-specific writing guidance added to AI suggestion prompts."
-        },
-        "verlato.projectVocabulary": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "title": "Verlato",
+        "order": 0,
+        "properties": {
+          "verlato.cliPath": {
+            "type": "string",
+            "default": "verlato",
+            "description": "Path to the verlato executable. Leave as `verlato` to use a matching `verlato` on PATH or the runtime the extension downloads.",
+            "order": 0
           },
-          "description": "Preferred project terms or product vocabulary to encourage in AI suggestions."
-        },
-        "verlato.bannedPhrases": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
+          "verlato.runtime.autoDownload": {
+            "type": "boolean",
+            "default": true,
+            "description": "Download the native Verlato runtime for this extension's version from GitHub Releases (checked against the release's SHA256SUMS) when no `verlato` is configured or found on PATH.",
+            "order": 1
           },
-          "description": "Phrases that generated AI suggestions should avoid; matching candidates are rejected."
-        },
-        "verlato.specificityFloor": {
-          "type": "number",
-          "default": 0,
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Optional minimum specificity score for generated suggestions. Leave 0 to disable specificity rejection."
-        },
-        "verlato.feedbackIncludeText": {
-          "type": "boolean",
-          "default": false,
-          "description": "Persist full accepted/edited summary text in local feedback events. Disabled by default; feedback otherwise stores hashes and metrics."
-        },
-        "verlato.telemetry.includePromptPayloads": {
-          "type": "boolean",
-          "default": false,
-          "description": "Include full model prompt and response payloads in live request activity. Disabled by default because prompts may include PR bodies and diff snippets."
-        },
-        "verlato.telemetry.includeReasoningPayloads": {
-          "type": "boolean",
-          "default": false,
-          "description": "Include full provider-exposed reasoning text in collapsed telemetry details. Disabled by default because reasoning can be large."
-        },
-        "verlato.telemetry.redactPayloads": {
-          "type": "boolean",
-          "default": true,
-          "description": "Redact likely secrets from model telemetry payloads before showing or persisting them. Keep enabled unless doing deep local debugging."
-        },
-        "verlato.telemetry.debugModelLogPath": {
-          "type": "string",
-          "default": "",
-          "description": "Optional JSONL file path for model telemetry debugging. Leave empty to keep telemetry ephemeral in the VS Code session."
-        },
-        "verlato.notifications.successLevel": {
-          "type": "string",
-          "default": "visible",
-          "enum": [
-            "visible",
-            "quiet"
-          ],
-          "description": "Controls success notifications for user-initiated Verlato actions. Use quiet to rely on in-view status updates."
+          "verlato.serviceMode": {
+            "type": "string",
+            "default": "auto",
+            "enum": [
+              "auto",
+              "cli"
+            ],
+            "description": "Use the built-in local stdio service for core editor flows when possible, or force direct CLI commands.",
+            "enumDescriptions": [
+              "Keep one Verlato process running for faster responses, falling back to one command per action.",
+              "Always run one command per action."
+            ],
+            "order": 2
+          },
+          "verlato.diffEngine": {
+            "type": "string",
+            "default": "intentumdiff",
+            "enum": [
+              "intentumdiff",
+              "git"
+            ],
+            "enumDescriptions": [
+              "IntentumDiff semantic review: classifies every change as meaningful, refactoring, moved, or style-only and powers release-note evidence (requires `pip install --pre intentumdiff-python`).",
+              "Legacy text-patch evidence from git hunks and file paths only."
+            ],
+            "description": "Change-evidence engine that powers Verlato's release notes. IntentumDiff reviews each commit semantically; results are cached per commit.",
+            "order": 3
+          },
+          "verlato.semanticParallelism": {
+            "type": "number",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 16,
+            "description": "Worker processes for IntentumDiff commit reviews that are not cached yet. 0 picks a default from the CPU count.",
+            "order": 4
+          },
+          "verlato.semanticCrossFile": {
+            "type": "boolean",
+            "default": false,
+            "description": "Ask IntentumDiff to detect symbols moved or renamed across files. Slower; large files may be skipped when they exceed the parser fuel budget.",
+            "order": 5
+          },
+          "verlato.notifications.successLevel": {
+            "type": "string",
+            "default": "visible",
+            "enum": [
+              "visible",
+              "quiet"
+            ],
+            "description": "Success notifications outside the Verlato views. Results always show inside the Release Notes view; errors always notify.",
+            "enumDescriptions": [
+              "Show a notification when notes are written to a file or a command from the Command Palette finishes.",
+              "No success notifications; progress and results stay inside the Verlato views."
+            ],
+            "order": 6
+          },
+          "verlato.appearance": {
+            "type": "string",
+            "default": "verlato",
+            "enum": [
+              "verlato",
+              "editor"
+            ],
+            "enumDescriptions": [
+              "Verlato's own colours: deep navy with green and blue, in every VS Code theme.",
+              "Follow the VS Code colour theme, including light and high-contrast themes."
+            ],
+            "description": "Colours of the Verlato views.",
+            "order": 7
+          }
+        }
+      },
+      {
+        "title": "Verlato: Model",
+        "order": 1,
+        "properties": {
+          "verlato.modelProvider": {
+            "type": "string",
+            "default": "ollama",
+            "enum": [
+              "configured",
+              "stub",
+              "mock",
+              "ollama",
+              "litellm",
+              "plugin",
+              "github-copilot",
+              "codex-cli",
+              "claude-code"
+            ],
+            "description": "Where suggested wording comes from. Drafting release notes never needs a model; a model only rewords them when you ask.",
+            "enumDescriptions": [
+              "Use the provider set in verlato.json or environment variables.",
+              "No model: deterministic summaries only.",
+              "A fake model with fixed answers, for trying the workflow.",
+              "A local model served by Ollama. Nothing leaves your machine.",
+              "Any provider through a LiteLLM endpoint.",
+              "A model plugin installed alongside Verlato.",
+              "GitHub Models, signed in through VS Code.",
+              "The Codex command-line tool.",
+              "The Claude Code command-line tool."
+            ],
+            "order": 0
+          },
+          "verlato.ollamaModel": {
+            "type": "string",
+            "default": "gemma4:latest",
+            "description": "Ollama model used when Verlato runs with the Ollama provider. Defaults to Google's latest Gemma family.",
+            "order": 1
+          },
+          "verlato.ollamaSuggestionModel": {
+            "type": "string",
+            "default": "",
+            "description": "Optional smaller/faster Ollama model used only for AI suggestion generation. Empty means use the main Ollama model.",
+            "order": 2
+          },
+          "verlato.ollamaEndpoint": {
+            "type": "string",
+            "default": "http://127.0.0.1:11434/api/chat",
+            "description": "Ollama chat endpoint used by Verlato.",
+            "order": 3
+          },
+          "verlato.ollamaTimeoutSeconds": {
+            "type": "number",
+            "default": 120,
+            "minimum": 1,
+            "description": "Timeout in seconds for each Ollama model request.",
+            "order": 4
+          },
+          "verlato.ollamaStreamResponses": {
+            "type": "boolean",
+            "default": true,
+            "description": "Stream Ollama response chunks into the Verlato request timeline while preserving the final model response.",
+            "order": 5
+          },
+          "verlato.maxModelItems": {
+            "type": "number",
+            "default": 25,
+            "minimum": -1,
+            "description": "Maximum grouped changes in a scan before Verlato disables LLM calls to avoid fanout. Use -1 to disable the guard.",
+            "order": 6
+          },
+          "verlato.commitIntentInference": {
+            "type": "boolean",
+            "default": false,
+            "description": "Infer conventional commit intent for low-signal commits before grouping. This may add model calls.",
+            "order": 7
+          }
+        }
+      },
+      {
+        "title": "Verlato: Wording",
+        "order": 2,
+        "properties": {
+          "verlato.suggestionTone": {
+            "type": "string",
+            "default": "release-note",
+            "enum": [
+              "release-note",
+              "concise",
+              "technical",
+              "customer-facing"
+            ],
+            "description": "Tone preset used when generating AI description suggestions.",
+            "enumDescriptions": [
+              "Clear, user-facing release-note sentences.",
+              "As short as possible.",
+              "Names the functions, modules and APIs involved.",
+              "Benefit-led wording for a non-technical audience."
+            ],
+            "order": 0
+          },
+          "verlato.suggestionCount": {
+            "type": "number",
+            "default": 1,
+            "minimum": 1,
+            "maximum": 5,
+            "description": "Number of AI description suggestions to generate for each release item.",
+            "order": 1
+          },
+          "verlato.styleGuidance": {
+            "type": "string",
+            "default": "",
+            "description": "Optional project-specific writing guidance added to AI suggestion prompts.",
+            "order": 2
+          },
+          "verlato.projectVocabulary": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "description": "Preferred project terms or product vocabulary to encourage in AI suggestions.",
+            "order": 3
+          },
+          "verlato.bannedPhrases": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "description": "Phrases that generated AI suggestions should avoid; matching candidates are rejected.",
+            "order": 4
+          },
+          "verlato.specificityFloor": {
+            "type": "number",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional minimum specificity score for generated suggestions. Leave 0 to disable specificity rejection.",
+            "order": 5
+          }
+        }
+      },
+      {
+        "title": "Verlato: Privacy",
+        "order": 3,
+        "properties": {
+          "verlato.modelPrivacy": {
+            "type": "string",
+            "default": "metadata-only",
+            "enum": [
+              "metadata-only",
+              "local-summary-then-ai",
+              "trusted-provider-patch"
+            ],
+            "description": "Controls what AI providers may receive. Metadata-only sends sanitized ChangeSummary evidence. Local-summary-then-ai allows local providers to inspect patches. Trusted-provider-patch allows raw patches for explicitly approved providers.",
+            "enumDescriptions": [
+              "Models see a sanitized summary of each change, never your code.",
+              "Local models may read the patches; remote models still see only summaries.",
+              "Providers you have approved may receive raw patches."
+            ],
+            "order": 0
+          },
+          "verlato.allowRemotePatches": {
+            "type": "boolean",
+            "default": false,
+            "description": "Explicitly allow trusted-provider-patch mode for remote providers. Leave disabled unless your team approves sending raw patches to the configured provider.",
+            "order": 1
+          },
+          "verlato.feedbackIncludeText": {
+            "type": "boolean",
+            "default": false,
+            "description": "Persist full accepted/edited summary text in local feedback events. Disabled by default; feedback otherwise stores hashes and metrics.",
+            "order": 2
+          },
+          "verlato.telemetry.includePromptPayloads": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include full model prompt and response payloads in live request activity. Disabled by default because prompts may include PR bodies and diff snippets.",
+            "order": 3
+          },
+          "verlato.telemetry.includeReasoningPayloads": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include full provider-exposed reasoning text in collapsed telemetry details. Disabled by default because reasoning can be large.",
+            "order": 4
+          },
+          "verlato.telemetry.redactPayloads": {
+            "type": "boolean",
+            "default": true,
+            "description": "Redact likely secrets from model telemetry payloads before showing or persisting them. Keep enabled unless doing deep local debugging.",
+            "order": 5
+          },
+          "verlato.telemetry.debugModelLogPath": {
+            "type": "string",
+            "default": "",
+            "description": "Optional JSONL file path for model telemetry debugging. Leave empty to keep telemetry ephemeral in the VS Code session.",
+            "order": 6
+          }
+        }
+      },
+      {
+        "title": "Verlato: Suggestion Performance",
+        "order": 4,
+        "properties": {
+          "verlato.suggestionStrategy": {
+            "type": "string",
+            "default": "auto",
+            "enum": [
+              "auto",
+              "single",
+              "paired",
+              "full-diff-json",
+              "tool-retrieval"
+            ],
+            "description": "Suggestion generation strategy. Auto uses privacy-filtered metadata-only prompts by default and enables patch-backed modes only when privacy settings allow it.",
+            "order": 0
+          },
+          "verlato.suggestionPromptProfile": {
+            "type": "string",
+            "default": "conservative",
+            "enum": [
+              "conservative",
+              "lean",
+              "minimal"
+            ],
+            "description": "Prompt budget profile used for AI suggestion prompts.",
+            "order": 1
+          },
+          "verlato.suggestionParallelism": {
+            "type": "number",
+            "default": 2,
+            "minimum": 1,
+            "maximum": 8,
+            "description": "Maximum AI suggestion requests Verlato may run at once for draft suggest in VS Code.",
+            "order": 2
+          },
+          "verlato.suggestionBatchSize": {
+            "type": "number",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 5,
+            "description": "Maximum uncached Ollama suggestion items Verlato may ask for in one structured model request.",
+            "order": 3
+          },
+          "verlato.suggestionAutoWarmCache": {
+            "type": "boolean",
+            "default": false,
+            "description": "Warm the local suggestion cache in the background after loading a draft when using Ollama.",
+            "order": 4
+          },
+          "verlato.suggestionAdaptiveRecommendations": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show opt-in adaptive suggestion performance recommendations without applying them.",
+            "order": 5
+          }
         }
       }
-    },
+    ],
     "walkthroughs": [
       {
         "id": "verlato.getStarted",
         "title": "Get started with Verlato",
-        "description": "Optional shortcuts for scanning changes, reviewing suggestions, and applying draft notes from VS Code.",
+        "description": "Draft, review and publish release notes without leaving VS Code.",
         "steps": [
           {
             "id": "verlato.openControl",
-            "title": "Open Verlato",
-            "description": "Open the Verlato Activity Bar view to start drafting release notes.\n[Open Verlato](command:verlato.openControl)",
+            "title": "Open Verlato in a git repository",
+            "description": "Verlato lives in the Activity Bar. Its Release Notes view is where everything happens.\n[Open Release Notes](command:verlato.openControl)",
+            "media": {
+              "markdown": "media/walkthrough/open.md"
+            },
             "completionEvents": [
               "onView:verlato.control"
             ]
           },
           {
-            "id": "verlato.configureModel",
-            "title": "Configure the model",
-            "description": "Choose the model provider and tone used for generated release-note suggestions.\n[Change AI Model](command:verlato.changeModel)",
-            "completionEvents": [
-              "onCommand:verlato.changeModel"
-            ]
-          },
-          {
             "id": "verlato.scanRange",
-            "title": "Scan a range",
-            "description": "Pick a base ref and scan the repository for candidate release-note items.\n[Scan Repository](command:verlato.scanRepository)",
+            "title": "Draft the notes",
+            "description": "Verlato starts from your latest tag and reads every commit since. No model or account is needed, and nothing leaves your machine.\n[Draft Release Notes](command:verlato.scanRepository)",
+            "media": {
+              "markdown": "media/walkthrough/draft.md"
+            },
             "completionEvents": [
               "onCommand:verlato.scanRepository"
             ]
           },
           {
             "id": "verlato.reviewApply",
-            "title": "Review and apply notes",
-            "description": "Preview generated release notes, then apply them to your configured changelog or release file.\n[Preview Release Notes](command:verlato.previewReleaseNotes)",
+            "title": "Review each change",
+            "description": "Approve what reads well, edit what doesn't, and leave out what users don't need to know. Changes that might break something are flagged for you.\n[Preview Release Notes](command:verlato.previewReleaseNotes)",
+            "media": {
+              "markdown": "media/walkthrough/review.md"
+            },
             "completionEvents": [
               "onCommand:verlato.previewReleaseNotes"
+            ]
+          },
+          {
+            "id": "verlato.write",
+            "title": "Write them to your changelog",
+            "description": "One click adds the release to CHANGELOG.md. It is an ordinary file change: check the diff and commit it as usual.\n[Write Notes to CHANGELOG](command:verlato.applyToChangelog)",
+            "media": {
+              "markdown": "media/walkthrough/write.md"
+            },
+            "completionEvents": [
+              "onCommand:verlato.applyToChangelog"
+            ]
+          },
+          {
+            "id": "verlato.configureModel",
+            "title": "Optional: let a model polish the wording",
+            "description": "Pick a local Ollama model, GitHub Models, or the Claude Code or Codex CLI. Models see a summary of each change, not your code, unless you allow more.\n[Choose AI Model](command:verlato.changeModel)",
+            "media": {
+              "markdown": "media/walkthrough/model.md"
+            },
+            "completionEvents": [
+              "onCommand:verlato.changeModel"
             ]
           }
         ]
@@ -475,77 +684,102 @@
         {
           "command": "verlato.scanRepository",
           "when": "view == verlato.control",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "verlato.previewReleaseNotes",
+          "when": "view == verlato.control",
+          "group": "navigation@2"
         },
         {
           "command": "verlato.refreshRepository",
-          "when": "view == verlato.control || view == verlato.releases || view == verlato.sources",
-          "group": "navigation"
+          "when": "view == verlato.control || view == verlato.sources || view == verlato.releases",
+          "group": "navigation@3"
         },
         {
-          "command": "verlato.refreshItems",
+          "command": "verlato.applyToChangelog",
           "when": "view == verlato.control",
-          "group": "navigation"
+          "group": "1_write@1"
         },
         {
-          "command": "verlato.openActivity",
+          "command": "verlato.applyToReleaseFile",
           "when": "view == verlato.control",
-          "group": "navigation"
+          "group": "1_write@2"
+        },
+        {
+          "command": "verlato.changeModel",
+          "when": "view == verlato.control",
+          "group": "2_model@1"
         },
         {
           "command": "verlato.startMcpServer",
           "when": "view == verlato.control",
-          "group": "navigation"
+          "group": "2_model@2"
+        },
+        {
+          "command": "verlato.openActivity",
+          "when": "view == verlato.control",
+          "group": "3_more@1"
+        },
+        {
+          "command": "verlato.openSettings",
+          "when": "view == verlato.control",
+          "group": "3_more@2"
+        },
+        {
+          "command": "verlato.openWalkthrough",
+          "when": "view == verlato.control",
+          "group": "3_more@3"
+        },
+        {
+          "command": "verlato.clearWorkingState",
+          "when": "view == verlato.control",
+          "group": "9_reset@1"
         }
       ],
       "view/item/context": [
         {
-          "command": "verlato.markItemReady",
-          "when": "view == verlato.control && viewItem == verlato.item",
+          "command": "verlato.useAsBase",
+          "when": "view == verlato.sources && viewItem =~ /^verlato\\.source\\.(tag|branch|commit|pull-request)$/",
           "group": "inline"
         },
         {
-          "command": "verlato.markItemNeedsReview",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "inline"
+          "command": "verlato.useAsBase",
+          "when": "view == verlato.sources && viewItem =~ /^verlato\\.source\\.(tag|branch|commit|pull-request)$/",
+          "group": "1_range@1"
         },
         {
-          "command": "verlato.hideItem",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "inline"
+          "command": "verlato.useAsHead",
+          "when": "view == verlato.sources && viewItem =~ /^verlato\\.source\\.(tag|branch|commit|pull-request)$/",
+          "group": "1_range@2"
         },
         {
-          "command": "verlato.editItemSummary",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "navigation"
+          "command": "verlato.openCommit",
+          "when": "view == verlato.sources && viewItem =~ /^verlato\\.source\\.(commit|pull-request)$/",
+          "group": "2_open@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "verlato.openCommit",
+          "when": "false"
         },
         {
-          "command": "verlato.suggestItemSummary",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "inline"
+          "command": "verlato.useAsBase",
+          "when": "false"
         },
         {
-          "command": "verlato.requestModelInput",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "navigation"
-        },
-        {
-          "command": "verlato.acceptItem",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "inline"
-        },
-        {
-          "command": "verlato.unhideItem",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "navigation"
-        },
-        {
-          "command": "verlato.resetItemSummary",
-          "when": "view == verlato.control && viewItem == verlato.item",
-          "group": "navigation"
+          "command": "verlato.useAsHead",
+          "when": "false"
         }
       ]
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "verlato.welcome",
+        "contents": "Verlato drafts release notes from what your code actually changed. It reads the commits since your last release, groups them into changes, and gives you a draft to review.\n\nOpen a git repository to start.\n\n[Open Folder](command:vscode.openFolder)\n\n[Clone Repository](command:git.clone)\n\nNew here? [Take the two-minute tour](command:verlato.openWalkthrough)."
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run build",

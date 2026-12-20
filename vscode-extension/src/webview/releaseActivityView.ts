@@ -62,7 +62,10 @@ export class ReleaseActivityViewProvider implements vscode.WebviewViewProvider {
     if (!this.view) {
       return;
     }
-    this.view.webview.html = buildReleaseActivityHtml({ requests: this.requests });
+    this.view.webview.html = buildReleaseActivityHtml({
+      appearance: vscode.workspace.getConfiguration("verlato").get<string>("appearance", "verlato"),
+      requests: this.requests,
+    });
   }
 }
 
