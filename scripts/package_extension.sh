@@ -26,5 +26,11 @@ fi
 cd "$ext"
 npm ci --no-audit --no-fund
 npm test
-npx --yes @vscode/vsce@4.1.0 package --pre-release --out "$out/verlato-vscode-$version.vsix"
+# The extension is a subdirectory of the repository, and vsce resolves the README's relative links
+# against the repository root: name the subdirectory, or the store page's image is broken.
+repo_url="https://github.com/buchochelliq-labs/verlato-core"
+npx --yes @vscode/vsce@4.1.0 package --pre-release \
+  --baseContentUrl "$repo_url/blob/HEAD/vscode-extension" \
+  --baseImagesUrl "$repo_url/raw/HEAD/vscode-extension" \
+  --out "$out/verlato-vscode-$version.vsix"
 echo "Packaged $out/verlato-vscode-$version.vsix (pre-release)" >&2

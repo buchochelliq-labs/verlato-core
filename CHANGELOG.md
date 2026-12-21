@@ -1,4 +1,8 @@
-## Unreleased
+## 0.2.0-beta.2 (2026-12-21)
+
+The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.2`, and the VS Code extension 0.2.1 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.2 runtime).
 
 ### Changed
 - The VS Code extension's side bar was redesigned around one flow: draft, review, write.
@@ -30,18 +34,6 @@
   many changes need review.
 - In a repository with no tags and ten commits or fewer, the range starts at the first commit
   instead of failing on `HEAD~10`.
-
-### Removed
-- The base picker's multi-select tree in the VS Code extension. A range always started at one
-  ref; *Since* is now a single list of tags, pull requests, branches and commits.
-
-## 0.2.0-beta.2 (2026-12-03)
-
-The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases
-`v0.2.0-beta.2`, and the VS Code extension 0.2.1 as a Pre-Release on the Visual Studio Marketplace and Open
-VSX (it downloads the 0.2.0-beta.2 runtime).
-
-### Changed
 - IntentumDiff 0.0.3b2 (core `97bb60cf`, parser bundle from `intentumdiff-python` 0.0.3b2). Swapped
   references and retitled sections are reported as changes, not renames (core #316, #166); repeated
   Terraform blocks pair in order, so editing one of two `provider` blocks no longer reports changes in
@@ -82,6 +74,13 @@ VSX (it downloads the 0.2.0-beta.2 runtime).
 ### Fixed
 - Inserting a new entry into an existing changelog no longer drops the file's final newline: the
   rest of the file is kept byte for byte.
+- The VS Code extension's **Install IntentumDiff** action installs `verlato-core`; it named a PyPI
+  package that does not exist.
+- The extension's store page shows its screenshot again.
+
+### Removed
+- The base picker's multi-select tree in the VS Code extension. A range always started at one
+  ref; *Since* is now a single list of tags, pull requests, branches and commits.
 
 ## 0.2.0-beta.1 (2026-11-19)
 

@@ -25,7 +25,7 @@ export function resolveVerlatoExecutable(options: {
   const platform = options.platform ?? process.platform;
   // The native binary is preferred: an unpacked release bundle in the extension's bin/ (with
   // wasm/ beside it), or a build in the Verlato checkout. Then a `verlato` installed with pip
-  // into a .venv, then `verlato` on PATH (e.g. `pip install verlato`, or a release bundle's
+  // into a .venv, then `verlato` on PATH (e.g. `pip install verlato-core`, or a release bundle's
   // directory on PATH). A downloaded bundle can also be used directly by pointing
   // `verlato.cliPath` at its `verlato` executable.
   const nativeCandidates = getNativeExecutables(options.extensionPath, platform);

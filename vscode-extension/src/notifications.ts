@@ -10,9 +10,9 @@ export type NotificationAction =
   | "Install IntentumDiff"
   | "Use Git Engine";
 
-// The `verlato` wheel ships the IntentumDiff parser bundle; so does each native release bundle
+// The `verlato-core` wheel ships the IntentumDiff parser bundle; so does each native release bundle
 // (wasm/ beside the executable) on GitHub Releases.
-export const INTENTUMDIFF_INSTALL_COMMAND = "pip install --upgrade verlato";
+export const INTENTUMDIFF_INSTALL_COMMAND = "pip install --upgrade --pre verlato-core";
 
 /** True when a Verlato error says the IntentumDiff semantic engine could not be loaded. */
 export function isSemanticEngineUnavailable(message: string): boolean {

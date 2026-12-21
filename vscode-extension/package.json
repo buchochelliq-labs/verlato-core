@@ -306,7 +306,7 @@
               "git"
             ],
             "enumDescriptions": [
-              "IntentumDiff semantic review: classifies every change as meaningful, refactoring, moved, or style-only and powers release-note evidence (requires `pip install --pre intentumdiff-python`).",
+              "IntentumDiff semantic review: classifies every change as meaningful, refactoring, moved, or style-only and powers release-note evidence. Included with the Verlato runtime.",
               "Legacy text-patch evidence from git hunks and file paths only."
             ],
             "description": "Change-evidence engine that powers Verlato's release notes. IntentumDiff reviews each commit semantically; results are cached per commit.",

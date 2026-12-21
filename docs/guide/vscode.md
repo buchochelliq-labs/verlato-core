@@ -207,7 +207,7 @@ All settings are under **Verlato** in the Settings editor, grouped as *Verlato*,
 | `verlato.ollamaSuggestionModel` | (empty) | a smaller Ollama model for suggestions only |
 | `verlato.ollamaEndpoint` | `http://127.0.0.1:11434/api/chat` | Ollama chat endpoint |
 | `verlato.ollamaTimeoutSeconds` | `120` | timeout per Ollama request |
-| `verlato.ollamaStreamResponses` | `true` | stream Ollama output into the Activity view |
+| `verlato.ollamaStreamResponses` | `true` | stream Ollama output into the Activity Log view |
 | `verlato.maxModelItems` | `25` | above this many changesets, model calls are skipped (-1 disables the guard) |
 | `verlato.suggestionCount` | `1` | suggestions per item |
 | `verlato.suggestionParallelism` | `2` | suggestion requests at once |
