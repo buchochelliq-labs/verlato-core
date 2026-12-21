@@ -24,7 +24,7 @@ allow it.
 > [model of your choice](https://buchochelliq-labs.github.io/verlato-core/guide/models/),
 > local by default.
 
-![The Verlato Release Notes view in VS Code, showing changes with their review status](docs/assets/screenshots/vscode-control.png)
+![Drafting, reviewing and writing release notes in the Verlato VS Code view](docs/assets/recordings/vscode-workflow.gif)
 
 ## Install
 
@@ -50,7 +50,7 @@ From inside a git repository with at least one tag:
 verlato draft preview --from-latest-tag --version v1.1.0
 ```
 
-![verlato draft preview](docs/assets/screenshots/cli-draft-preview.png)
+![Previewing and applying release notes with the verlato command line](docs/assets/recordings/cli-draft.gif)
 
 Then review the items, apply the notes, and record the release:
 

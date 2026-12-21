@@ -82,7 +82,7 @@ nav:
       - Testing: technical/testing.md
       - Releasing: technical/releasing.md
       - Model telemetry: technical/model-telemetry.md
-      - Screenshots: technical/screenshots.md
+      - Screenshots and recordings: technical/screenshots.md
       - The move to Rust: technical/rust-migration.md
       - Public-readiness review: technical/public-readiness.md
   - Open core: open-core.md

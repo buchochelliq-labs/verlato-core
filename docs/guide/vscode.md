@@ -86,6 +86,12 @@ shows:
     **What changed** opens the IntentumDiff details, and **Commits** lists the commits (click a
     hash to open the commit; its **...** menu suggests a Conventional Commit message from the
     diff, or starts or ends the range at that commit).
+
+    ![A suggested wording on a change](../assets/screenshots/vscode-suggestions.png){ width="420" }
+
+    *A suggestion from the built-in demo model, which only lists files; a real model writes a
+    sentence.*
+
 - **Write bar** (pinned to the bottom): **CHANGELOG.md** and **Release file** write the notes.
   It says when changes still need review.
 - **Wording and model:** the model, the tone of suggestions and the privacy mode. *Troubleshooting
@@ -147,6 +153,8 @@ view while it is open, and no longer opens by itself.
 ![The preview panel](../assets/screenshots/vscode-preview.png)
 
 ## The review workflow
+
+![Draft, review and write, from start to finish](../assets/recordings/vscode-workflow.gif){ width="420" }
 
 1. Click **Draft release notes**. The range starts at your latest tag.
 2. Read the changes under **Needs review** first: open *What changed*, check the commits, and

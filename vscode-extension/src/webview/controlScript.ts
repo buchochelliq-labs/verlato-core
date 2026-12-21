@@ -64,7 +64,14 @@ export function controlScript(): string {
         group.hidden = !group.querySelector('.item:not([hidden])');
       });
       const empty = document.getElementById('filter-empty');
-      if (empty) empty.hidden = shown > 0 || !document.querySelector('.item');
+      if (empty) {
+        empty.hidden = shown > 0 || !document.querySelector('.item');
+        const finished = active === 'review';
+        empty.querySelector('strong').textContent = finished ? 'Nothing left to review' : 'Nothing here';
+        empty.querySelector('span').textContent = finished
+          ? 'Write the notes to a file when you are ready.'
+          : 'No change in this draft matches that filter.';
+      }
       vscode.setState({ ...getStoredState(), releaseFilter: active });
     }
 

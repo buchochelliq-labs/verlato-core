@@ -128,7 +128,7 @@ export function viewStyles(): string {
       color-scheme: dark;
     }
     body[data-theme="verlato"] main { min-height: 100vh; }
-    main { padding: 4px 12px 16px; display: grid; gap: 12px; min-width: 0; container-type: inline-size; }
+    main { padding: 4px 12px 16px; display: grid; align-content: start; gap: 12px; min-width: 0; container-type: inline-size; }
     body[data-has-footer="true"] main { padding-bottom: 8px; }
     main, .review, .group, .item, .suggestion, .variants, .welcome, .range-form, .panel-body, .suggestion-run, .sub-panel {
       grid-template-columns: minmax(0, 1fr);

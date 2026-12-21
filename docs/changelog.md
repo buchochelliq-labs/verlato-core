@@ -82,6 +82,8 @@ VSX (it downloads the 0.2.0-beta.2 runtime).
 - The VS Code extension's **Install IntentumDiff** action installs `verlato-core`; it named a PyPI
   package that does not exist.
 - The extension's store page shows its screenshot again.
+- While drafting through the background service, the extension says **Drafting release notes** instead of
+  *Working*, and a short list of changes no longer spreads down the view.
 
 ### Removed
 - The base picker's multi-select tree in the VS Code extension. A range always started at one

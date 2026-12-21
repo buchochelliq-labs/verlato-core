@@ -946,13 +946,15 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
     return undefined;
   }
   const args = running?.args ?? [];
-  const commandKey = args.slice(0, 2).join(" ");
+  // A request is either a command line ("draft json ...") or one service method ("draft.get").
+  const commandKey = args.length === 1 ? args[0].replace(".", " ") : args.slice(0, 2).join(" ");
   const itemIndex = args.indexOf("--id");
   const itemId = itemIndex >= 0 ? args[itemIndex + 1] : undefined;
   const isSuggest = commandKey === "draft suggest";
   const isConventionalCommit = commandKey === "commit conventional" || args[0] === "commit.conventional" || running.label.includes("commit.conventional");
   const isPreview = commandKey === "draft preview";
-  const isDraftJson = commandKey === "draft json";
+  const isDraftJson = commandKey === "draft json" || commandKey === "draft get";
+  const isReview = commandKey === "draft review";
   const isApply = commandKey === "draft apply";
   const isRefresh = commandKey.startsWith("state") || running?.command === "git" || running?.command === "gh";
   const liveProgress = running ? activeRequestProgress(running) : {};
@@ -984,6 +986,16 @@ function activeOperationProgress(state: ReleaseControlRenderState): ActiveOperat
       kind: "apply",
       label: "Writing release notes",
       detail: `${state.range.version ?? "Unreleased"}, ${state.range.base} to ${state.range.head ?? "HEAD"}`,
+      requestId: running?.id,
+      isModelWork: false,
+      ...liveProgress,
+    };
+  }
+  if (isReview) {
+    return {
+      kind: "command",
+      label: "Saving your review",
+      detail: state.range.version ?? "Unreleased",
       requestId: running?.id,
       isModelWork: false,
       ...liveProgress,

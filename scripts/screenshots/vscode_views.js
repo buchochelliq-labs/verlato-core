@@ -158,6 +158,7 @@ async function main() {
       width: 420,
       height: 760,
       prepare: () => {
+        document.querySelector(".write-bar").remove(); // pinned to the window, it would cover the item
         document.querySelectorAll("article.item")[1].setAttribute("data-screenshot", "suggestion");
       },
       element: 'article.item[data-screenshot="suggestion"]',
@@ -168,6 +169,7 @@ async function main() {
       width: 420,
       height: 1400,
       prepare: () => {
+        document.querySelector(".write-bar").remove();
         const item = document.querySelectorAll("article.item")[1];
         item.querySelector("details.semantic-evidence").open = true;
         item.querySelector("details.changeset-commits").open = true;

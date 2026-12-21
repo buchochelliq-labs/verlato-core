@@ -1635,3 +1635,23 @@ test("uses Verlato's own palette by default and the editor theme on request", ()
   assert.equal(appearance.default, "verlato");
   assert.deepEqual(appearance.enum, ["verlato", "editor"]);
 });
+
+test("names what is happening when a request goes through the service", () => {
+  const running = (method) => buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: true,
+    requests: [{ id: 7, command: "verlato-service", args: [method], label: `service ${method}`, status: "running", startedAt: "2026-12-21T00:00:00Z", stdout: "", stderr: "" }],
+  });
+
+  assert.match(running("draft.get"), /class="progress-strip scan"[\s\S]*<strong>Drafting release notes<\/strong>/);
+  assert.match(running("draft.review"), /<strong>Saving your review<\/strong>/);
+  assert.match(running("draft.apply"), /<strong>Writing release notes<\/strong>/);
+});
+
+test("keeps rows at the top when a filter leaves little to show", () => {
+  const html = buildReleaseControlHtml({ modelSettings, range, busy: false });
+
+  assert.match(html, /main \{[^}]*align-content: start;/);
+  assert.match(html, /Nothing left to review/);
+});

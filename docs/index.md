@@ -23,15 +23,14 @@ only reformats code is flagged as a contradiction.
     Codex, GitHub Copilot or any other [MCP client](guide/mcp.md), or a
     [model of your choice](guide/models.md), local by default.
 
-![The Verlato Release Notes view in VS Code](assets/screenshots/vscode-control.png){ width="420" align="right" }
+![Drafting, reviewing and writing release notes in the Verlato VS Code view](assets/recordings/vscode-workflow.gif){ width="420" align="right" }
 
 You can use Verlato in three ways, all backed by the same native program:
 
 - **The command line:** `verlato draft preview --from-latest-tag` prints release notes for
   everything since your last tag. See [The command line](guide/cli.md).
-- **The VS Code extension:** review changesets, see the semantic review, ask a model for
-  better wording, and apply the notes to `CHANGELOG.md` or a release file without leaving
-  the editor. See [The VS Code extension](guide/vscode.md).
+- **The VS Code extension:** draft the notes with one button, approve, edit or reword each
+  change, and write them to `CHANGELOG.md` or a release file without leaving the editor. See [The VS Code extension](guide/vscode.md).
 - **An MCP client** such as GitHub Copilot or Claude: `verlato serve` gives agents tools to
   scan, review and apply release notes, and to read the semantic diff. See
   [The MCP server](guide/mcp.md).

@@ -4,6 +4,7 @@ src/**
 test/**
 bin/**
 .venv/**
+media/workflow.gif
 **/*.map
 *.vsix
 package-lock.json
