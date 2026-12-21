@@ -55,8 +55,8 @@ Around the crate:
 - `crates/verlato-python` and `python/verlato`: the PyO3 bindings (`verlato._native`) and the
   thin Python package; the wheel ships the parser bundle.
 - `vscode-extension/`: the TypeScript extension. `client/` runs the CLI and the service,
-  `webview/` renders the Control, Releases and Activity views and the preview panel, `tree/`
-  the Sources view.
+  `webview/` renders the Release Notes, Releases and Activity Log views and the preview panel, `tree/`
+  the Repository view.
 
 ## Data flow
 
@@ -87,7 +87,7 @@ default), it starts one long-running `verlato service` and sends it draft, revie
 feedback and suggestion-evidence requests; if the service cannot start, it runs one CLI
 command per action and shows a degraded status. Model-heavy flows (`draft suggest`, the
 Ollama doctor and warm-up) run as CLI commands so their progress and telemetry can stream
-from stderr into the Activity view. Repository activity (branches, tags, recent commits) comes
+from stderr into the Activity Log view. Repository activity (branches, tags, recent commits) comes
 from git directly.
 
 ## Persistence

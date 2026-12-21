@@ -1,6 +1,7 @@
-# Screenshots
+# Screenshots and recordings
 
-The screenshots in this documentation and the READMEs (`docs/assets/screenshots/`) are
+The screenshots and recordings in this documentation and the READMEs
+(`docs/assets/screenshots/`, `docs/assets/recordings/`) are
 generated, so they always show the current product:
 
 ```sh
@@ -10,7 +11,7 @@ scripts/fetch_intentumdiff_parsers.sh
 scripts/screenshots/capture.sh
 ```
 
-`capture.sh` needs Node 22+ and Playwright with Chromium. It:
+`capture.sh` needs Node 22+, Playwright with Chromium, and ffmpeg. It:
 
 1. creates the **taskboard** demo repository with `scripts/screenshots/make_demo_repo.sh`: a
    tiny Python project with a tagged release, a merged pull request, a fix, a rename, a vague
@@ -29,7 +30,15 @@ scripts/screenshots/capture.sh
    `verlato draft preview` in the demo repository and captures their output in a terminal
    frame;
 5. copies the semantic review capture to `vscode-extension/media/semantic-review.png` for the
-   Marketplace page.
+   Marketplace page;
+6. creates a second, unreviewed copy of the demo repository and runs
+   `scripts/screenshots/record.js`. For the editor recording, the extension's real view
+   provider runs with the same stand-in, Chromium shows its HTML, and each click goes to the
+   provider, which runs the real `verlato`: the run ends with `CHANGELOG.md` written. Only the
+   pointer is drawn on. It shows the view itself, not the VS Code window around it. The
+   terminal recording reveals the output of real commands. Both are GIFs, so they play on
+   GitHub and the extension stores, and are built from stills with fixed durations. The
+   workflow recording is copied to `vscode-extension/media/workflow.gif`.
 
 The demo repository lives at `/srv/demo/taskboard` (override with `DEMO_DIR`) and the parser
 bundle is linked at `/opt/verlato/wasm`, so no machine-specific path appears in an image. The
@@ -47,4 +56,6 @@ reproducible. Look at every image before committing it.
 | `vscode-activity.png` | the Activity Log view with a suggestion run expanded |
 | `vscode-preview.png` | the preview panel |
 | `vscode-sources.png` | the Repository view |
+| `recordings/vscode-workflow.gif` | the Release Notes view: draft, edit, approve, name the version, write |
+| `recordings/cli-draft.gif` | `verlato draft preview`, then `draft apply` |
 | `cli-help.png`, `cli-doctor-engine.png`, `cli-draft-preview.png` | terminal sessions |

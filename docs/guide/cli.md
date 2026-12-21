@@ -4,6 +4,8 @@ This page walks through the commands by task. The [CLI reference](../reference/c
 every flag, generated from `verlato --help`. Run every command from inside the repository; JSON
 goes to stdout, and diagnostics and progress go to stderr.
 
+![Previewing and applying release notes in a terminal](../assets/recordings/cli-draft.gif)
+
 ![verlato --help](../assets/screenshots/cli-help.png)
 
 ## Find what changed

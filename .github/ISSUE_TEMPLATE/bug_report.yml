@@ -38,7 +38,7 @@ body:
     id: engine
     attributes:
       label: Engine status
-      description: "The output of `verlato doctor engine`, or **Verlato: Show IntentumDiff Engine Status** in VS Code."
+      description: "The output of `verlato doctor engine`, or **Verlato: Check IntentumDiff Engine** in VS Code."
       render: json
   - type: textarea
     id: steps

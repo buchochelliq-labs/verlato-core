@@ -84,6 +84,11 @@ function render(session, repo) {
     const body = output.includes("\x1b[") ? ansiToHtml(output) : highlight(escapeHtml(output));
     blocks.push(`<div><span class="prompt">${path.basename(repo)} $</span> ${escapeHtml(argv.join(" "))}</div><div>${body}</div>`);
   }
+  return terminalPage(blocks.join("\n"));
+}
+
+/** A dark terminal window around `body` (HTML). */
+function terminalPage(body) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
   html, body { margin: 0; background: transparent; }
   .window { margin: 16px; border-radius: 10px; overflow: hidden; background: #181818; box-shadow: 0 8px 28px rgba(0,0,0,.45); border: 1px solid #2b2b2b; }
@@ -95,7 +100,7 @@ function render(session, repo) {
   .heading { color: #3b8eea; font-weight: 700; }
   .key { color: #9cdcfe; }
   .section { color: #cca700; }
-</style></head><body><div class="window"><div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="title">Terminal</span></div><pre>${blocks.join("\n")}</pre></div></body></html>`;
+</style></head><body><div class="window"><div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="title">Terminal</span></div><pre>${body}</pre></div></body></html>`;
 }
 
 async function main() {
@@ -120,7 +125,11 @@ async function main() {
   await browser.close();
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+module.exports = { ansiToHtml, escapeHtml, highlight, terminalPage };
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

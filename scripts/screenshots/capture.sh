@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Regenerate every documentation screenshot in docs/assets/screenshots/ (and the extension's
-# Marketplace image) from the real CLI and the extension's real view code.
+# Regenerate every documentation screenshot in docs/assets/screenshots/, the recordings in
+# docs/assets/recordings/ (and the extension's Marketplace image and recording) from the real CLI and the extension's real view code.
 #
 # Usage: scripts/screenshots/capture.sh
 # Needs: target/release/verlato (cargo build --release -p verlato), a parser bundle
 # (VERLATO_INTENTUMDIFF_WASM_DIR, or target/release/wasm), Node 22+, Playwright with Chromium,
-# and `npm ci` in vscode-extension/.
+# ffmpeg, and `npm ci` in vscode-extension/.
 #
 # The demo repository lives at /srv/demo/taskboard (override with DEMO_DIR) and the parser
 # bundle is linked at /opt/verlato/wasm, so no machine-specific path appears in a screenshot.
@@ -36,4 +36,9 @@ out="$root/docs/assets/screenshots"
 node "$root/scripts/screenshots/vscode_views.js" --repo "$repo" --out "$out"
 node "$root/scripts/screenshots/cli.js" --repo "$repo" --out "$out"
 cp "$out/vscode-semantic-review.png" "$root/vscode-extension/media/semantic-review.png"
-echo "screenshots updated in $out"
+# The recordings start from a repository nobody has reviewed yet.
+fresh="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/recording")"
+recordings="$root/docs/assets/recordings"
+node "$root/scripts/screenshots/record.js" --repo "$fresh" --out "$recordings"
+cp "$recordings/vscode-workflow.gif" "$root/vscode-extension/media/workflow.gif"
+echo "screenshots updated in $out, recordings in $recordings"

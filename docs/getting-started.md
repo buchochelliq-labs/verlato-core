@@ -92,6 +92,14 @@ verlato draft preview --base v1.0.0 --head release  # and an explicit head
 verlato draft preview --from-latest-published       # since the last release you recorded
 ```
 
+### In VS Code
+
+![Drafting, reviewing and writing release notes in the VS Code view](assets/recordings/vscode-workflow.gif){ width="420" }
+
+With the [VS Code extension](guide/vscode.md): open the repository, click the Verlato icon in
+the activity bar and choose **Draft release notes**. Approve or edit the changes under **Needs
+review**, then write the notes to **CHANGELOG.md**.
+
 ## Review, apply and record a release
 
 A typical release with the command line:

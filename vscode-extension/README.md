@@ -16,9 +16,11 @@ review are routed to **needs-review**.
 > or GitHub Copilot through Verlato's MCP server, or a model of your choice, local by
 > default.
 
-![A change with what Verlato found in the code, in the Release Notes view](media/semantic-review.png)
+![Drafting, reviewing and writing release notes in the Release Notes view](media/workflow.gif)
 
 ## Features
+
+![A change with what Verlato found in the code](media/semantic-review.png)
 
 - **Release Notes view:** one button drafts the notes since your latest tag. Review each
   change with what Verlato found in the code; **Approve** it, **Edit** the line in place, or
