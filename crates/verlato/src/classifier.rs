@@ -248,9 +248,14 @@ pub fn classify(
             summary: summary.clone(),
             confidence: d.confidence,
         };
+        // What the PR says it is (`pr_intent`) is as deterministic as a label: a model may
+        // improve the summary, not move the item to another section.
+        let pr_intent_decided =
+            parsed.is_empty() && label_kind.is_none() && pr_intent(pr).is_some();
         let allow_classification_override = !model.summary_only
             && parsed.is_empty()
             && !semantic_decided
+            && !pr_intent_decided
             && !has_security
             && !(diff.docs_only || diff.tests_only);
         model.apply(
@@ -714,6 +719,78 @@ mod tests {
         assert_eq!(
             fixed("Tidy panel", "Tidies the panel.\n\nWorks again now."),
             "changed"
+        );
+    }
+
+    /// A provider that always proposes "added" with high confidence.
+    struct Eager;
+
+    impl crate::providers::Provider for Eager {
+        fn summarize(
+            &self,
+            _request: &crate::providers::ProviderRequest,
+        ) -> crate::providers::ProviderResponse {
+            crate::providers::ProviderResponse {
+                content: "Reworded.".into(),
+                confidence: 0.95,
+                model: "eager".into(),
+                metadata: Default::default(),
+                reasoning: String::new(),
+            }
+        }
+
+        fn classify(
+            &self,
+            _request: &crate::providers::ProviderRequest,
+        ) -> crate::providers::ProviderResponse {
+            crate::providers::ProviderResponse {
+                content: "added/api/external/minor".into(),
+                confidence: 0.95,
+                model: "eager".into(),
+                metadata: Default::default(),
+                reasoning: String::new(),
+            }
+        }
+
+        fn class_name(&self) -> &'static str {
+            "Eager"
+        }
+    }
+
+    #[test]
+    fn models_do_not_override_what_the_pr_says_it_is() {
+        let assist = ModelAssist {
+            provider: Box::new(Eager),
+            provider_mode: Some("eager".into()),
+            privacy: "metadata-only".into(),
+            style: Default::default(),
+            summary_only: false,
+        };
+        let run = |g: &ChangeGroup| {
+            classify(
+                g,
+                "v1",
+                "HEAD",
+                Some(&assist),
+                crate::prose::SummaryStyle::Prose,
+            )
+            .classification
+            .kind
+        };
+        assert_eq!(
+            run(&group(
+                MERGE,
+                "fix/visible-change-types",
+                "Do a thing",
+                "",
+                &[]
+            )),
+            "fixed"
+        );
+        // Without a declared intent the model may still classify.
+        assert_eq!(
+            run(&group(MERGE, "claude/x", "Do a thing", "", &[])),
+            "added"
         );
     }
 
