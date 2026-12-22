@@ -39,19 +39,24 @@ package are all front ends over the same library.
 | `git.rs`, `grouper.rs` | collecting commits in a range, mapping commits to PRs (standard git, the GitHub REST API, or an extension's forge), and grouping commits into changesets |
 | `engine.rs`, `semantic.rs` | the IntentumDiff engine: per-commit reviews (each file in parallel), privacy-safe digests, the per-commit cache, and group-level semantic evidence |
 | `evidence.rs`, `classifier.rs`, `vocab.rs` | compact diff evidence, deterministic classification (kind, area, audience, SemVer, confidence) and the shared vocabulary (sections, checksums, areas, Conventional Commits) |
-| `assist.rs` | model assistance: prompts and prompt budgets, privacy records, request audits, the style profile |
+| `assist.rs` | model assistance: prompts and prompt budgets, the style profile |
 | `drafts.rs`, `store.rs` | draft documents and Markdown rendering; the JSON state file and its migrations |
-| `providers/` | model providers: stub, mock, Ollama, LiteLLM, GitHub Models, plugins, the Codex and Claude Code CLIs, fallback chains, HTTP, subprocesses and model-log sinks |
+| `providers/` | Verlato's side of `model-kit`: its prompts, the stub and mock providers, and the extension hooks |
 | `suggest.rs`, `adaptive.rs`, `suggestion_cache.rs`, `suggestion_tools.rs` | `draft suggest` in every strategy, adaptive recommendations, the suggestion cache, and the retrieval tools models and MCP clients use |
 | `intents.rs` | commit intent inference and Conventional Commit drafting |
 | `maintenance.rs` | `doctor`, `feedback export/recommend`, `model-logs export`, cache clearing |
 | `service.rs` | the JSON-lines editor service (`verlato service`) and in-process calls for Python |
 | `mcp.rs`, `mcp_catalog.json` | the MCP server (`verlato serve`) and its tool, resource and prompt catalog |
 | `extensions.rs` | [extension points](extending.md) for embedding binaries |
-| `pyjson.rs` | byte-exact Python `json.dumps` output, so hashes and audits stay identical to earlier releases |
 
 Around the crate:
 
+- `crates/model-kit`: everything that calls a model, without any of Verlato's prompts or
+  wording, so other products can use it. It holds the providers (Ollama, LiteLLM, GitHub
+  Models, plugins, the Codex and Claude Code CLIs, fallback chains), the privacy modes, request
+  audits and records, the model log, and byte-exact Python `json.dumps` output, so hashes and
+  audits stay identical to earlier releases. A `Product` passes in the name, prompts and extra
+  providers; Verlato's is `providers::VERLATO`.
 - `crates/verlato-python` and `python/verlato`: the PyO3 bindings (`verlato._native`) and the
   thin Python package; the wheel ships the parser bundle.
 - `vscode-extension/`: the TypeScript extension. `client/` runs the CLI and the service,

@@ -1,14 +1,13 @@
-//! Local Ollama provider (ports `verlato/providers/ollama.py`), including the tool-calling
-//! loop of the tool-retrieval suggestion strategy.
+//! Local Ollama provider, including the tool-calling loop.
 
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-use super::http::{post_json, post_lines, HttpError};
-use super::model_log;
-use super::plugin::format_g;
-use super::{default_system_prompt, summarize_task, Provider, ProviderRequest, ProviderResponse};
+use crate::http::{post_json, post_lines, HttpError};
+use crate::model_log;
+use crate::plugin::format_g;
 use crate::pyjson::{self, py_len};
+use crate::{Product, Provider, ProviderRequest, ProviderResponse};
 
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
 pub const DEFAULT_OLLAMA_MODEL: &str = "gemma4:latest";
@@ -17,12 +16,6 @@ const DEFAULT_SUMMARY_NUM_PREDICT: i64 = 180;
 const DEFAULT_CLASSIFY_NUM_PREDICT: i64 = 24;
 const MIN_SUGGEST_NUM_PREDICT: i64 = 96;
 const MAX_SUGGEST_NUM_PREDICT: i64 = 180;
-const STRUCTURED_NO_THINK_TASKS: &[&str] = &[
-    "suggest",
-    "infer-conventional",
-    "derive-conventional",
-    "draft-conventional",
-];
 const METADATA_KEYS: &[&str] = &[
     "total_duration",
     "load_duration",
@@ -50,6 +43,7 @@ pub struct OllamaSettings {
 }
 
 pub struct OllamaProvider {
+    product: &'static Product,
     endpoint: String,
     model: String,
     suggest_model: Option<String>,
@@ -62,27 +56,6 @@ pub struct OllamaProvider {
     classify_num_predict: Option<i64>,
     suggest_num_predict: Option<i64>,
     suggest_think: Option<bool>,
-}
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
-}
-
-fn env_int(name: &str, configured: Option<i64>) -> Option<i64> {
-    match env(name) {
-        Some(raw) if !raw.trim().is_empty() => raw.trim().parse().ok().or(configured),
-        _ => configured,
-    }
-}
-
-fn env_bool(name: &str, configured: Option<bool>) -> Option<bool> {
-    match env(name) {
-        Some(raw) if !raw.trim().is_empty() => Some(matches!(
-            raw.trim().to_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )),
-        _ => configured,
-    }
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -222,12 +195,24 @@ fn truthy(value: &Value) -> bool {
 }
 
 impl OllamaProvider {
-    pub fn new(settings: OllamaSettings) -> OllamaProvider {
-        let keep_alive = match env("VERLATO_OLLAMA_KEEP_ALIVE") {
+    pub fn new(product: &'static Product, settings: OllamaSettings) -> OllamaProvider {
+        let env = |name: &str| product.env(name);
+        let env_int = |name: &str, configured: Option<i64>| match env(name) {
+            Some(raw) if !raw.trim().is_empty() => raw.trim().parse().ok().or(configured),
+            _ => configured,
+        };
+        let env_bool = |name: &str, configured: Option<bool>| match env(name) {
+            Some(raw) if !raw.trim().is_empty() => Some(matches!(
+                raw.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )),
+            _ => configured,
+        };
+        let keep_alive = match env("OLLAMA_KEEP_ALIVE") {
             Some(raw) => non_empty(Some(raw)),
             None => non_empty(settings.keep_alive),
         };
-        let timeout_seconds = match env("VERLATO_OLLAMA_TIMEOUT_SECONDS") {
+        let timeout_seconds = match env("OLLAMA_TIMEOUT_SECONDS") {
             Some(raw) if !raw.trim().is_empty() => raw.trim().parse().ok(),
             _ => None,
         }
@@ -235,35 +220,36 @@ impl OllamaProvider {
         .filter(|t: &f64| *t > 0.0)
         .unwrap_or(DEFAULT_OLLAMA_TIMEOUT_SECONDS);
         OllamaProvider {
+            product,
             endpoint: non_empty(settings.endpoint)
-                .or_else(|| non_empty(env("VERLATO_OLLAMA_ENDPOINT")))
+                .or_else(|| non_empty(env("OLLAMA_ENDPOINT")))
                 .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.into()),
             model: non_empty(settings.model)
-                .or_else(|| non_empty(env("VERLATO_OLLAMA_MODEL")))
+                .or_else(|| non_empty(env("OLLAMA_MODEL")))
                 .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into()),
             suggest_model: non_empty(settings.suggest_model),
             timeout_seconds,
             stream: settings.stream,
             keep_alive,
-            num_ctx: env_int("VERLATO_OLLAMA_NUM_CTX", settings.num_ctx),
-            num_predict: env_int("VERLATO_OLLAMA_NUM_PREDICT", settings.num_predict),
+            num_ctx: env_int("OLLAMA_NUM_CTX", settings.num_ctx),
+            num_predict: env_int("OLLAMA_NUM_PREDICT", settings.num_predict),
             summary_num_predict: env_int(
-                "VERLATO_OLLAMA_SUMMARY_NUM_PREDICT",
+                "OLLAMA_SUMMARY_NUM_PREDICT",
                 settings
                     .summary_num_predict
                     .or(Some(DEFAULT_SUMMARY_NUM_PREDICT)),
             ),
             classify_num_predict: env_int(
-                "VERLATO_OLLAMA_CLASSIFY_NUM_PREDICT",
+                "OLLAMA_CLASSIFY_NUM_PREDICT",
                 settings
                     .classify_num_predict
                     .or(Some(DEFAULT_CLASSIFY_NUM_PREDICT)),
             ),
             suggest_num_predict: env_int(
-                "VERLATO_OLLAMA_SUGGEST_NUM_PREDICT",
+                "OLLAMA_SUGGEST_NUM_PREDICT",
                 settings.suggest_num_predict,
             ),
-            suggest_think: env_bool("VERLATO_OLLAMA_SUGGEST_THINK", settings.suggest_think),
+            suggest_think: env_bool("OLLAMA_SUGGEST_THINK", settings.suggest_think),
         }
     }
 
@@ -276,8 +262,9 @@ impl OllamaProvider {
 
     fn trace(&self, message: &str, error: bool) {
         model_log::emit(
+            self.product,
             message,
-            &format!("verlato.model.ollama.{}", event_suffix(message)),
+            &format!("ollama.{}", event_suffix(message)),
             Map::from_iter([
                 ("provider".to_owned(), json!("ollama")),
                 ("model".to_owned(), json!(self.model)),
@@ -288,7 +275,8 @@ impl OllamaProvider {
 
     fn trace_chunk(&self, task: &str, kind: &str, chunk: &str) {
         let show_reasoning = matches!(
-            env("VERLATO_TRACE_MODEL_REASONING")
+            self.product
+                .env("TRACE_MODEL_REASONING")
                 .unwrap_or_default()
                 .trim()
                 .to_lowercase()
@@ -297,7 +285,7 @@ impl OllamaProvider {
         );
         let (payload, redacted) = if kind == "reasoning" && !show_reasoning {
             (String::new(), false)
-        } else if model_log::redaction_enabled() {
+        } else if model_log::redaction_enabled(self.product) {
             model_log::redact(chunk)
         } else {
             (chunk.to_owned(), false)
@@ -317,8 +305,9 @@ impl OllamaProvider {
             "payload": payload,
         });
         model_log::emit(
+            self.product,
             &format!("json {}", pyjson::dumps(&record, pyjson::DEFAULT_SORTED)),
-            "verlato.model.ollama.stream_chunk",
+            "ollama.stream_chunk",
             Map::from_iter([
                 ("provider".to_owned(), json!("ollama")),
                 ("model".to_owned(), json!(self.model)),
@@ -503,9 +492,7 @@ impl OllamaProvider {
         unique.sort();
         unique.dedup();
         if let Value::Object(map) = &mut data {
-            let entry = map
-                .entry("_verlato_tool_metadata")
-                .or_insert_with(|| json!({}));
+            let entry = map.entry("_tool_metadata").or_insert_with(|| json!({}));
             if let Value::Object(metadata) = entry {
                 metadata.insert("tool_rounds".into(), json!(rounds));
                 metadata.insert("tool_call_count".into(), json!(tool_names.len()));
@@ -539,7 +526,7 @@ impl OllamaProvider {
 
     fn invoke(&self, task: &str, request: &ProviderRequest) -> ProviderResponse {
         let model = self.task_model(task).to_owned();
-        let system_prompt = default_system_prompt(task);
+        let system_prompt = (self.product.system_prompt)(task);
         let model_detail = if model != self.model {
             format!("model={model} base_model={}", self.model)
         } else {
@@ -575,10 +562,7 @@ impl OllamaProvider {
             if !request.response_format.is_null() {
                 body["format"] = request.response_format.clone();
             }
-            if let (true, Some(think)) = (
-                STRUCTURED_NO_THINK_TASKS.contains(&task),
-                self.suggest_think,
-            ) {
+            if let (true, Some(think)) = (self.product.tasks.contains(&task), self.suggest_think) {
                 body["think"] = json!(think);
             }
             if let Some(keep_alive) = &self.keep_alive {
@@ -677,10 +661,7 @@ impl OllamaProvider {
                 metadata.insert((*key).into(), value.clone());
             }
         }
-        if let Some(tools) = data
-            .get("_verlato_tool_metadata")
-            .and_then(Value::as_object)
-        {
+        if let Some(tools) = data.get("_tool_metadata").and_then(Value::as_object) {
             metadata.extend(tools.clone());
         }
         if model != self.model {
@@ -768,7 +749,7 @@ impl Provider for OllamaProvider {
     }
 
     fn summarize(&self, request: &ProviderRequest) -> ProviderResponse {
-        self.invoke(summarize_task(&request.task), request)
+        self.invoke(self.product.task(&request.task), request)
     }
 
     fn classify(&self, request: &ProviderRequest) -> ProviderResponse {
@@ -780,9 +761,11 @@ impl Provider for OllamaProvider {
 mod tests {
     use super::*;
 
+    static TEST: Product = Product::new("Test", "test");
+
     #[test]
     fn options_follow_python_defaults() {
-        let provider = OllamaProvider::new(OllamaSettings::default());
+        let provider = OllamaProvider::new(&TEST, OllamaSettings::default());
         let request = ProviderRequest::default();
         assert_eq!(
             provider.options_for_task("summarize", &request),
@@ -808,10 +791,13 @@ mod tests {
 
     #[test]
     fn generate_endpoint_replaces_chat() {
-        let provider = OllamaProvider::new(OllamaSettings {
-            endpoint: Some("http://host:11434/api/chat/".into()),
-            ..Default::default()
-        });
+        let provider = OllamaProvider::new(
+            &TEST,
+            OllamaSettings {
+                endpoint: Some("http://host:11434/api/chat/".into()),
+                ..Default::default()
+            },
+        );
         assert_eq!(
             provider.generate_endpoint(),
             "http://host:11434/api/generate"

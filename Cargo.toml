@@ -2,7 +2,7 @@
 # Python bindings (crates/verlato-python, the `verlato._native` extension module the `verlato`
 # PyPI package ships). See docs/technical/rust-migration.md.
 [workspace]
-members = ["crates/verlato", "crates/verlato-python"]
+members = ["crates/model-kit", "crates/verlato", "crates/verlato-python"]
 resolver = "2"
 
 [workspace.package]
