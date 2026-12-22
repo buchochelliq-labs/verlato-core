@@ -184,6 +184,17 @@ pub fn classify(
         );
     }
 
+    // A version bump, derived activation events or regrouped menus, with changelogs and tests:
+    // release mechanics, whatever the semantic diff counts as meaningful in the JSON.
+    if parsed.is_empty() && label_kind.is_none() && release_mechanics(group, &changed_files) {
+        d.kind = "internal".into();
+        d.audience = "internal".into();
+        d.semver = "none".into();
+        d.confidence = d.confidence.max(0.85);
+        commit_signals.push("release-mechanics".into());
+        semantic_decided = true;
+    }
+
     let general_files = diff
         .files_by_area
         .get("general")
@@ -422,6 +433,30 @@ fn apply_semantic_evidence(
         signals.push("semantic:cross-file".into());
     }
     decided
+}
+
+/// Whether the changeset only changes manifests mechanically (`Commit::mechanical_files`), plus
+/// changelogs and tests.
+fn release_mechanics(group: &ChangeGroup, files: &[crate::models::ChangedFile]) -> bool {
+    let mechanical = |path: &str| {
+        let mut touching = group
+            .commits
+            .iter()
+            .filter(|c| c.files.iter().any(|f| f.path == path))
+            .peekable();
+        touching.peek().is_some() && touching.all(|c| c.mechanical_files.iter().any(|m| m == path))
+    };
+    let mut any = false;
+    for file in files {
+        if mechanical(&file.path) {
+            any = true;
+        } else if !(crate::vocab::is_test_path(&file.path)
+            || crate::grouper::is_generated_release_artifact(&file.path))
+        {
+            return false;
+        }
+    }
+    any
 }
 
 /// Branch prefixes and the change kind they declare (`fix/virtual-workspaces`).
@@ -715,6 +750,59 @@ mod tests {
             fixed("Tidy panel", "Tidies the panel.\n\nWorks again now."),
             "changed"
         );
+    }
+
+    #[test]
+    fn manifest_mechanics_are_internal() {
+        let with_files = |paths: &[&str], mechanical: &[&str], branch: &str| {
+            let mut g = group(MERGE, branch, "Prepare 0.0.6: version bump", "", &[]);
+            let files: Vec<ChangedFile> = paths
+                .iter()
+                .map(|p| ChangedFile {
+                    path: (*p).into(),
+                    status: "modified".into(),
+                    patch: String::new(),
+                })
+                .collect();
+            g.files = files.clone();
+            g.pr.as_mut().unwrap().files = files.clone();
+            g.commits[0].files = files;
+            g.commits[0].mechanical_files = mechanical.iter().map(|m| (*m).to_owned()).collect();
+            g
+        };
+        let bump = with_files(
+            &["package.json", "package-lock.json", "CHANGELOG.md"],
+            &["package.json", "package-lock.json"],
+            "",
+        );
+        let item = classify(&bump, "v1", "HEAD", None, crate::prose::SummaryStyle::Prose);
+        assert_eq!(
+            (
+                item.classification.kind.as_str(),
+                item.classification.semver.as_str()
+            ),
+            ("internal", "none")
+        );
+        assert!(item
+            .evidence
+            .commit_signals
+            .contains(&"release-mechanics".to_owned()));
+        // With tests, and against a fix/ branch, it is still mechanics.
+        let events = with_files(
+            &["package.json", "test/a.test.ts"],
+            &["package.json"],
+            "fix/x",
+        );
+        assert_eq!(kind_of(&events).0, "internal");
+        // A lockfile with dependency changes, or any source file, is not.
+        let deps = with_files(
+            &["package.json", "package-lock.json"],
+            &["package.json"],
+            "",
+        );
+        assert_eq!(kind_of(&deps).0, "changed");
+        let code = with_files(&["package.json", "src/a.ts"], &["package.json"], "");
+        assert_eq!(kind_of(&code).0, "changed");
     }
 
     #[test]

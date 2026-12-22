@@ -242,6 +242,9 @@ impl Context {
             };
             engine.annotate(&mut commits, &progress);
         }
+        // What the repository's public surface is, and which manifest edits are mechanics.
+        let profile = crate::manifest::Profile::detect(&self.git(), head, &self.config.raw);
+        crate::manifest::apply(&self.git(), profile, &mut commits);
         self.infer_commit_intents(&mut commits, request);
         let count = commits.len();
         trace_progress(

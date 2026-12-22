@@ -18,7 +18,7 @@ use crate::vocab::is_test_path;
 
 pub const DIFF_ENGINE_CHOICES: &[&str] = &["intentumdiff", "git"];
 pub const DEFAULT_DIFF_ENGINE: &str = "intentumdiff";
-pub const SEMANTIC_DIGEST_VERSION: &str = "v4";
+pub const SEMANTIC_DIGEST_VERSION: &str = "v5";
 pub const DEFAULT_SEMANTIC_CACHE_PATH: &str = ".verlato_semantic_cache.json";
 pub const GROUP_KINDS: &[&str] = &[
     "MEANINGFUL_CHANGE",
@@ -73,6 +73,10 @@ pub struct SymbolChange {
     pub old_name: Option<String>,
     #[serde(default)]
     pub refactoring_kind: Option<String>,
+    /// Who can see the symbol (`crate::visibility`): `exported`, `public`, `private`, `local`,
+    /// `internal`, `data`, or empty when unknown. Since digest `v5`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub visibility: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -295,6 +299,7 @@ pub fn digest_file_diff(
         }
     }
 
+    let language = str_field(review, "language");
     for change in changes {
         let change_type = str_field(change, "change_type");
         let old_node = change.get("old_node").filter(|n| n.is_object());
@@ -304,13 +309,23 @@ pub fn digest_file_diff(
                       change: &str,
                       node: &Value,
                       old_name: Option<String>,
-                      refactoring: Option<String>| SymbolChange {
-            name,
-            change: change.into(),
-            file: path.into(),
-            node_type: str_field(node, "node_type").into(),
-            old_name,
-            refactoring_kind: refactoring,
+                      refactoring: Option<String>| {
+            // A removed definition is read in the old source, the others in the new one.
+            let source = sources.map(|(old, new)| if change == "removed" { old } else { new });
+            let visibility = match source {
+                Some(source) => crate::visibility::of(language, &name, Some(node), source),
+                None if crate::visibility::is_data_language(language) => crate::visibility::DATA,
+                None => "",
+            };
+            SymbolChange {
+                name,
+                change: change.into(),
+                file: path.into(),
+                node_type: str_field(node, "node_type").into(),
+                old_name,
+                refactoring_kind: refactoring,
+                visibility: visibility.into(),
+            }
         };
         if change_type == "ADDITION" && is_definition(new_node) {
             let node = new_node.unwrap();
@@ -868,6 +883,10 @@ pub struct SemanticEvidence {
     /// Definitions whose only signature change is added optional (defaulted) parameters.
     #[serde(default)]
     pub extended_signatures: Vec<String>,
+    /// Removed, renamed, re-signatured and extended entries no caller can see (locals, private
+    /// and non-exported symbols, document headings, data keys): never possible API breaks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_api_symbols: Vec<String>,
 }
 
 impl SemanticEvidence {
@@ -877,6 +896,7 @@ impl SemanticEvidence {
             .iter()
             .chain(&self.renamed_symbols)
             .chain(&self.signature_changes)
+            .filter(|entry| !self.non_api_symbols.contains(entry))
             .filter(|entry| {
                 let (symbol, path) = entry.split_once(" in ").unwrap_or((entry.as_str(), ""));
                 let bare = symbol
@@ -922,6 +942,7 @@ pub fn build_semantic_evidence<'a>(
     let (mut added, mut removed, mut renamed, mut signatures) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut extended: Vec<String> = Vec::new();
+    let mut non_api: Vec<String> = Vec::new();
     // Files whose definitions changed parameter shape: the engine files that under REFACTORING
     // (core #297), but it changes how callers use the file.
     let mut signature_files: Vec<String> = Vec::new();
@@ -961,6 +982,18 @@ pub fn build_semantic_evidence<'a>(
             *entry = *entry && style;
             for symbol in &file.symbols {
                 let label = format!("{} in {}", symbol.name, symbol.file);
+                if crate::visibility::is_hidden(&symbol.visibility) {
+                    let entry = match symbol.change.as_str() {
+                        "renamed" => format!(
+                            "{} -> {} in {}",
+                            symbol.old_name.as_deref().unwrap_or("?"),
+                            symbol.name,
+                            symbol.file
+                        ),
+                        _ => label.clone(),
+                    };
+                    push_unique(&mut non_api, &entry);
+                }
                 match symbol.change.as_str() {
                     "added" => push_unique(&mut added, &label),
                     "removed" => push_unique(&mut removed, &label),
@@ -1057,6 +1090,14 @@ pub fn build_semantic_evidence<'a>(
         &signatures,
         !extended.is_empty(),
     );
+    // Only removals, renames and signature changes can be API breaks, and optional parameters
+    // are only news for callers (churned entries are gone).
+    non_api.retain(|entry| {
+        removed.contains(entry)
+            || renamed.contains(entry)
+            || signatures.contains(entry)
+            || extended.contains(entry)
+    });
     let mut languages: Vec<String> = reviewed
         .values()
         .map(|f| f.language.clone())
@@ -1093,6 +1134,7 @@ pub fn build_semantic_evidence<'a>(
                 .filter(|e| !signatures.contains(e))
                 .collect(),
         ),
+        non_api_symbols: non_api,
         signature_changes: truncate(signatures),
         refactorings,
         cross_file,
@@ -1776,6 +1818,7 @@ mod tests {
             node_type: String::new(),
             old_name: None,
             refactoring_kind: None,
+            visibility: String::new(),
         });
         f.symbols.push(SymbolChange {
             name: "_private".into(),
@@ -1784,6 +1827,7 @@ mod tests {
             node_type: String::new(),
             old_name: None,
             refactoring_kind: None,
+            visibility: String::new(),
         });
         digest.files.push(f);
         digest.unreviewed.push(UnreviewedFile {
@@ -1831,6 +1875,7 @@ mod tests {
                 node_type: "function_definition".into(),
                 old_name: None,
                 refactoring_kind: Some("CHANGE_SIGNATURE".into()),
+                visibility: String::new(),
             });
             digest.files.push(api);
             build_semantic_evidence([&digest], None).unwrap()

@@ -503,6 +503,9 @@ impl Facts {
         let public = |entries: &[String]| -> Vec<(String, String)> {
             entries
                 .iter()
+                // Locals, private and non-exported symbols, headings and data keys are not
+                // release-note facts.
+                .filter(|entry| !semantic.non_api_symbols.contains(entry))
                 .filter_map(|entry| {
                     let (symbol, path) = entry.split_once(" in ").unwrap_or((entry.as_str(), ""));
                     let bare = symbol.rsplit('.').next().unwrap_or("").trim();
@@ -546,7 +549,12 @@ impl Facts {
             renamed,
             removed: quote(names(&semantic.removed_symbols)),
             signature: quote(names(&semantic.signature_changes)),
-            extended: quote(names(&semantic.extended_signatures)),
+            // Optional parameters are news for callers, not for the readers of a PR's line.
+            extended: if additions_with_others {
+                quote(names(&semantic.extended_signatures))
+            } else {
+                Vec::new()
+            },
             added,
             style_only: semantic.verdict == "style-only",
             refactor_only: semantic.verdict == "refactor-only",
@@ -642,6 +650,7 @@ mod tests {
             notes: Vec::new(),
             summary: String::new(),
             extended_signatures: Vec::new(),
+            non_api_symbols: Vec::new(),
         }
     }
 

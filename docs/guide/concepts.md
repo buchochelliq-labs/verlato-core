@@ -52,7 +52,10 @@ commits ──► changesets ──► change items ──► draft ──► CH
     `perf/`, `refactor/`, `test/`, `build/`, `ci/`, `security/`), or else a fix stated in its
     title (`Fix …`, "… works again", "… no longer crashes") or in the first paragraph of its
     description. The semantic review says what kind of code changed. Whether that change is a
-    fix is intent, so it does not override these. A model, if one is
+    fix is intent, so it does not override these. A change that is only release mechanics (a
+    `package.json` version bump with its lockfile and changelog, activation events VS Code
+    derives on its own, menu entries reordered) is Internal unless a Conventional Commit or
+    label says otherwise (`release-mechanics`). A model, if one is
     configured, can improve the summary and help with low-confidence classifications, but
     never decides on its own. Sections, their titles and order, fragments and what happens to
     commits without a Conventional Commit message are configurable: see
@@ -118,8 +121,11 @@ Every item has one of these statuses:
 
 The semantic review routes items to `needs-review` whatever their messages say:
 
-- **possible API breaks**: public functions, methods or classes removed, renamed or
-  re-signatured outside tests (`semantic:api-break-candidate`);
+- **possible API breaks**: exported or public functions, methods or classes removed, renamed
+  or re-signatured outside tests, or a VS Code extension's contributed commands, settings or
+  views removed or renamed (`semantic:api-break-candidate`). Locals, private and non-exported
+  symbols, Markdown headings and data keys never are; see
+  [the public surface](../technical/semantic-evidence.md#the-public-surface);
 - **guardrail violations**: protected settings changed, per the repository's
   `intentumdiff.yaml` (`semantic:guardrail`);
 - **contradictions**: a `feat:`, `fix:` or `perf:` commit whose changes are formatting only
