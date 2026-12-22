@@ -155,3 +155,13 @@ def test_split_prs_by_area_restores_the_old_grouping(repo: Path):
         item["title"] for item in _items(repo, VERLATO_SPLIT_PRS_BY_AREA="0") if item["pr_number"] == 7
     )
     assert titles == ["Say goodbye as well as hello"]
+
+
+def test_branch_prefixes_choose_the_section(repo: Path):
+    # Merge commits carry no Conventional Commit; the PR's branch says what it is (#39).
+    preview = _verlato(repo, "draft", "preview", "--base", "v1.0.0", "--version", "v1.1.0").stdout
+    assert "### Added\n- Say goodbye as well as hello (PR #7).\n" in preview
+    assert "### Fixed\n- Stay quiet in folders that aren't git repositories (PR #8).\n" in preview
+    signals = {item["pr_number"]: item["commit_signals"] for item in _items(repo)}
+    assert "branch:fix" in signals[8]
+    assert "branch:feat" in signals[7]

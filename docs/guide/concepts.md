@@ -46,7 +46,13 @@ commits ──► changesets ──► change items ──► draft ──► CH
     - its **evidence**: labels, files, commit signals, and the semantic review.
 
     Signals are weighed in this order: release-note fragments, authored Conventional Commits,
-    PR labels, the semantic review, then changed-file statuses and paths. A model, if one is
+    PR labels, what the PR says it is, the semantic review, then changed-file statuses and
+    paths. What the PR says it is comes from its branch prefix (`fix/`, `bugfix/` or
+    `hotfix/` → Fixed; `feat/` → Added; `docs/` → Documentation; `chore/` → Internal; also
+    `perf/`, `refactor/`, `test/`, `build/`, `ci/`, `security/`), or else a fix stated in its
+    title (`Fix …`, "… works again", "… no longer crashes") or in the first paragraph of its
+    description. The semantic review says what kind of code changed. Whether that change is a
+    fix is intent, so it does not override these. A model, if one is
     configured, can improve the summary and help with low-confidence classifications, but
     never decides on its own. Sections, their titles and order, fragments and what happens to
     commits without a Conventional Commit message are configurable: see
