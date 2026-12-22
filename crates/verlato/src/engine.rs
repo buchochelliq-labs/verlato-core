@@ -79,6 +79,8 @@ pub struct Engine {
     cache: Option<SemanticCache>,
     parallelism: usize,
     options: EngineOptions,
+    /// The parser bundle's fingerprint, part of every cache key (computed on first use).
+    bundle: std::sync::OnceLock<String>,
 }
 
 /// Engine settings beyond the cache and parallelism (`verlato.json`, overridden by environment).
@@ -185,12 +187,18 @@ impl Engine {
             cache: cache_from_env(cache_path),
             parallelism: resolve_parallelism(parallelism),
             options,
+            bundle: std::sync::OnceLock::new(),
         })
     }
 
-    /// Digests depend on the options that change what is reviewed, so those are in the key.
+    /// Digests depend on everything that changes what is reviewed: the engine build, the parser
+    /// bundle (which files have a parser, node labels, which nodes are definitions) and the
+    /// options. All of it is in the key, so a cached digest is only reused when it is still right.
     fn cache_key(&self, parent: Option<&str>, sha: &str) -> String {
-        let mut scope = String::new();
+        let bundle = self
+            .bundle
+            .get_or_init(|| bundle_fingerprint(&self.wasm_dir));
+        let mut scope = format!("#p{bundle}");
         if self.options.cross_file {
             scope.push_str("+xf");
         }
@@ -586,6 +594,50 @@ pub fn resolve_parallelism(configured: Option<usize>) -> usize {
     value.clamp(1, 16)
 }
 
+/// A short fingerprint of a parser bundle: SHA-256 over `parser_manifest.json` and every `.wasm`
+/// in the directory (names and contents, in name order). Any added, removed or rebuilt parser
+/// changes it. A missing or unreadable bundle gets a fixed marker, so keys stay stable.
+pub fn bundle_fingerprint(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()) == Some("parser_manifest.json")
+                        || p.extension().and_then(|e| e.to_str()) == Some("wasm")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() {
+        return "none".into();
+    }
+    names.sort();
+    let mut bundle = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    for path in names {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let mut file_hash = Sha256::new();
+        if let Ok(mut file) = std::fs::File::open(&path) {
+            loop {
+                match file.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => file_hash.update(&buffer[..n]),
+                }
+            }
+        }
+        bundle.update(name.as_bytes());
+        bundle.update([0]);
+        bundle.update(file_hash.finalize());
+    }
+    hex::encode(bundle.finalize())[..12].to_owned()
+}
+
 /// `verlato doctor engine` payload.
 pub fn engine_info(
     diff_engine: &str,
@@ -607,6 +659,7 @@ pub fn engine_info(
         },
         "intentumdiff_version": if engine_linked() { serde_json::json!(engine_version()) } else { serde_json::Value::Null },
         "runtime": "rust",
+        "parser_bundle_fingerprint": resolved.as_ref().ok().filter(|_| diff_engine != "git").map(|p| bundle_fingerprint(p)),
         "parser_bundle": resolved.ok().map(|p| p.display().to_string()),
         "configured": diff_engine,
         "semantic_cache_path": std::env::var("VERLATO_SEMANTIC_CACHE_PATH").unwrap_or_else(|_| cache_path.to_owned()),
@@ -643,5 +696,73 @@ mod tests {
             unreviewed_kind(&ReviewError::Engine("boom".into())),
             "pipeline_error"
         );
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+    use crate::semantic::{CommitSemantics, SemanticCache};
+
+    fn engine(wasm_dir: &Path, cache: &Path) -> Engine {
+        Engine {
+            git: Git::new(Path::new(".")),
+            repo_root: PathBuf::from("."),
+            wasm_dir: wasm_dir.to_path_buf(),
+            cache: Some(SemanticCache::new(Some(cache.to_path_buf()))),
+            parallelism: 1,
+            options: EngineOptions::default(),
+            bundle: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn a_changed_parser_bundle_does_not_reuse_cached_digests() {
+        // #22: a parser rebuilt in place (same names) must not serve the digests cached with
+        // the old parser.
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("wasm");
+        std::fs::create_dir(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("parser_manifest.json"),
+            r#"{"parsers":["mfl"]}"#,
+        )
+        .unwrap();
+        std::fs::write(bundle.join("mfl_parser.wasm"), b"old parser").unwrap();
+        let cache_path = dir.path().join("cache.json");
+
+        let before = engine(&bundle, &cache_path);
+        let key_before = before.cache_key(Some("p"), "s");
+        let digest: CommitSemantics =
+            serde_json::from_value(serde_json::json!({"sha": "s", "parent_sha": "p"})).unwrap();
+        before.cache.as_ref().unwrap().put(&key_before, &digest);
+        before.cache.as_ref().unwrap().flush();
+        // An unchanged bundle keeps its key, so cached digests are reused.
+        let same = engine(&bundle, &cache_path);
+        assert_eq!(same.cache_key(Some("p"), "s"), key_before);
+        assert!(same.cache.as_ref().unwrap().get(&key_before).is_some());
+
+        std::fs::write(bundle.join("mfl_parser.wasm"), b"new parser").unwrap();
+        let after = engine(&bundle, &cache_path);
+        let key_after = after.cache_key(Some("p"), "s");
+        assert_ne!(key_after, key_before);
+        assert!(after.cache.as_ref().unwrap().get(&key_after).is_none());
+
+        // An added parser and a changed manifest change the fingerprint too.
+        let rebuilt = bundle_fingerprint(&bundle);
+        std::fs::write(bundle.join("yaml_parser.wasm"), b"yaml").unwrap();
+        let added = bundle_fingerprint(&bundle);
+        assert_ne!(added, rebuilt);
+        std::fs::write(
+            bundle.join("parser_manifest.json"),
+            r#"{"parsers":["mfl","yaml"]}"#,
+        )
+        .unwrap();
+        assert_ne!(bundle_fingerprint(&bundle), added);
+        // Other files in the directory don't matter.
+        let now = bundle_fingerprint(&bundle);
+        std::fs::write(bundle.join("README.txt"), b"notes").unwrap();
+        assert_eq!(bundle_fingerprint(&bundle), now);
+        assert_eq!(bundle_fingerprint(&dir.path().join("missing")), "none");
     }
 }
