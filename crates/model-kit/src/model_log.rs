@@ -1,13 +1,13 @@
-//! OpenTelemetry-style model activity logs (ports `verlato/providers/model_logging.py`):
-//! `[verlato:model] <body>` on stderr with `VERLATO_TRACE_MODEL_CALLS=1`, and JSONL records at
-//! `VERLATO_MODEL_LOG_PATH`. The editor parses the stderr lines into its activity view.
+//! OpenTelemetry-style model activity logs for a [`Product`]:
+//! `[<product>:model] <body>` on stderr when its `TRACE_MODEL_CALLS` setting is `1`, and JSONL
+//! records at its `MODEL_LOG_PATH`.
 
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
 use std::sync::{Mutex, OnceLock};
 
-use crate::pyjson;
+use crate::{pyjson, Product};
 
 const REDACTION_TEXT: &str = "[REDACTED]";
 
@@ -22,18 +22,22 @@ fn timestamp() -> String {
         .to_string()
 }
 
-/// Emit one model log record to the configured sinks.
-pub fn emit(body: &str, event_name: &str, attributes: Map<String, Value>, error: bool) {
-    let to_stderr = std::env::var("VERLATO_TRACE_MODEL_CALLS").as_deref() == Ok("1");
-    let path = std::env::var("VERLATO_MODEL_LOG_PATH")
-        .ok()
-        .filter(|p| !p.is_empty());
+/// Emit one model log record to the configured sinks. `event` becomes `<product>.model.<event>`.
+pub fn emit(
+    product: &Product,
+    body: &str,
+    event: &str,
+    attributes: Map<String, Value>,
+    error: bool,
+) {
+    let to_stderr = product.env("TRACE_MODEL_CALLS").as_deref() == Some("1");
+    let path = product.env("MODEL_LOG_PATH").filter(|p| !p.is_empty());
     if !to_stderr && path.is_none() {
         return;
     }
     let _guard = lock().lock().unwrap_or_else(|e| e.into_inner());
     if to_stderr {
-        eprintln!("[verlato:model] {body}");
+        eprintln!("[{}:model] {body}", product.id);
     }
     if let Some(path) = path {
         let now = timestamp();
@@ -43,10 +47,10 @@ pub fn emit(body: &str, event_name: &str, attributes: Map<String, Value>, error:
             "SeverityText": if error { "ERROR" } else { "INFO" },
             "SeverityNumber": if error { 17 } else { 9 },
             "Body": body,
-            "Resource": {"service.name": "verlato"},
-            "InstrumentationScope": {"name": "verlato.providers", "version": "0.1.0"},
+            "Resource": {"service.name": product.id},
+            "InstrumentationScope": {"name": format!("{}.providers", product.id), "version": "0.1.0"},
             "Attributes": attributes,
-            "EventName": event_name,
+            "EventName": format!("{}.model.{event}", product.id),
         });
         let path = std::path::PathBuf::from(path);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -104,12 +108,9 @@ pub fn stderr_lines(lines: &[String]) {
     }
 }
 
-/// Append one line to `VERLATO_MODEL_LOG_PATH` (Python `append_log_line`).
-pub fn append_log_line(line: &str) {
-    let Some(path) = std::env::var("VERLATO_MODEL_LOG_PATH")
-        .ok()
-        .filter(|p| !p.is_empty())
-    else {
+/// Append one line to the product's `MODEL_LOG_PATH`.
+pub fn append_log_line(product: &Product, line: &str) {
+    let Some(path) = product.env("MODEL_LOG_PATH").filter(|p| !p.is_empty()) else {
         return;
     };
     let _guard = lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -136,10 +137,11 @@ pub fn redact(value: &str) -> (String, bool) {
     (redacted, changed)
 }
 
-pub fn redaction_enabled() -> bool {
-    match std::env::var("VERLATO_REDACT_MODEL_PAYLOADS") {
-        Err(_) => true,
-        Ok(raw) => !matches!(
+/// Whether secrets are taken out of logged payloads: yes, unless `REDACT_MODEL_PAYLOADS` is off.
+pub fn redaction_enabled(product: &Product) -> bool {
+    match product.env("REDACT_MODEL_PAYLOADS") {
+        None => true,
+        Some(raw) => !matches!(
             raw.trim().to_lowercase().as_str(),
             "0" | "false" | "no" | "off"
         ),

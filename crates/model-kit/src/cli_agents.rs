@@ -1,15 +1,14 @@
-//! Locally authenticated CLI agents as providers (ports `verlato/providers/cli_agents.py`):
+//! Locally authenticated CLI agents as providers:
 //! Codex CLI (`codex exec`) and Claude Code (`claude --print`).
 
 use serde_json::{json, Map, Value};
 use std::time::{Duration, Instant};
 
-use super::github::agent_summarize_task;
-use super::model_log;
-use super::plugin::format_g;
-use super::process::{run_command, which, Env, Output, RunError};
-use super::{Provider, ProviderRequest, ProviderResponse};
+use crate::model_log;
+use crate::plugin::format_g;
+use crate::process::{run_command, which, Env, Output, RunError};
 use crate::pyjson::{self, py_len};
+use crate::{Product, Provider, ProviderRequest, ProviderResponse};
 
 const DEFAULT_CLI_AGENT_TIMEOUT_SECONDS: f64 = 120.0;
 
@@ -36,62 +35,69 @@ impl Agent {
 
     fn event(self) -> &'static str {
         match self {
-            Agent::Codex => "verlato.model.codex_cli",
-            Agent::ClaudeCode => "verlato.model.claude_code",
+            Agent::Codex => "codex_cli",
+            Agent::ClaudeCode => "claude_code",
         }
     }
 }
 
 pub struct CliAgentProvider {
+    product: &'static Product,
     agent: Agent,
     command: String,
     model: String,
     timeout_seconds: f64,
 }
 
-fn optional_env(name: &str, configured: Option<String>) -> Option<String> {
-    std::env::var(name)
-        .ok()
+fn first_text(value: Option<String>, configured: Option<String>) -> Option<String> {
+    value
         .or(configured)
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
 }
 
 impl CliAgentProvider {
-    pub fn new(agent: Agent, model: Option<String>, timeout_seconds: Option<f64>) -> Self {
+    pub fn new(
+        product: &'static Product,
+        agent: Agent,
+        model: Option<String>,
+        timeout_seconds: Option<f64>,
+    ) -> Self {
         let (command_env, model_env, timeout_env, default_command) = match agent {
             Agent::Codex => (
-                "VERLATO_CODEX_COMMAND",
-                "VERLATO_CODEX_MODEL",
-                "VERLATO_CODEX_TIMEOUT_SECONDS",
+                "CODEX_COMMAND",
+                "CODEX_MODEL",
+                "CODEX_TIMEOUT_SECONDS",
                 "codex",
             ),
             Agent::ClaudeCode => (
-                "VERLATO_CLAUDE_COMMAND",
-                "VERLATO_CLAUDE_MODEL",
-                "VERLATO_CLAUDE_TIMEOUT_SECONDS",
+                "CLAUDE_COMMAND",
+                "CLAUDE_MODEL",
+                "CLAUDE_TIMEOUT_SECONDS",
                 "claude",
             ),
         };
-        let timeout_seconds = match std::env::var(timeout_env) {
-            Ok(raw) if !raw.trim().is_empty() => raw.trim().parse().ok(),
+        let timeout_seconds = match product.env(timeout_env) {
+            Some(raw) if !raw.trim().is_empty() => raw.trim().parse().ok(),
             _ => None,
         }
         .or(timeout_seconds)
         .unwrap_or(DEFAULT_CLI_AGENT_TIMEOUT_SECONDS);
         CliAgentProvider {
+            product,
             agent,
-            command: std::env::var(command_env)
-                .ok()
+            command: product
+                .env(command_env)
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| default_command.into()),
-            model: optional_env(model_env, model).unwrap_or_else(|| "default".into()),
+            model: first_text(product.env(model_env), model).unwrap_or_else(|| "default".into()),
             timeout_seconds,
         }
     }
 
     fn trace(&self, message: &str) {
         model_log::emit(
+            self.product,
             message,
             self.agent.event(),
             Map::from_iter([
@@ -105,17 +111,16 @@ impl CliAgentProvider {
     fn prompt(&self, task: &str, request: &ProviderRequest) -> String {
         let output = if !request.response_format.is_null() {
             "Return only JSON matching the requested schema. Do not include Markdown fences or commentary."
-        } else if task == "classify" {
-            "Return exactly one line in the form kind/area/audience/semver. Do not include prose."
         } else {
-            "Return only the release-note suggestion text. Do not include Markdown fences or commentary."
+            (self.product.agent_output)(task)
         };
         format!(
-            "You are Verlato running through {}. Use only the supplied prompt and evidence. \
+            "You are {} running through {}. Use only the supplied prompt and evidence. \
              Do not edit files or run tools.\n{output}\n\n\
              Task: {task}\n\
              Prompt:\n{}\n\n\
              Evidence JSON:\n{}",
+            self.product.name,
             self.agent.display(),
             request.prompt,
             pyjson::dumps(&request.evidence, pyjson::DEFAULT_SORTED),
@@ -180,7 +185,7 @@ impl CliAgentProvider {
         };
         let (result, output_file) = match self.agent {
             Agent::Codex => {
-                let dir = match tempfile_dir() {
+                let dir = match temp_dir(self.product.id) {
                     Ok(dir) => dir,
                     Err(error) => {
                         return ProviderResponse::error(
@@ -310,11 +315,11 @@ impl CliAgentProvider {
     }
 }
 
-fn tempfile_dir() -> std::io::Result<std::path::PathBuf> {
+fn temp_dir(id: &str) -> std::io::Result<std::path::PathBuf> {
     let base = std::env::temp_dir();
     for attempt in 0..100u32 {
         let dir = base.join(format!(
-            "verlato-codex-{}-{}-{attempt}",
+            "{id}-codex-{}-{}-{attempt}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -362,7 +367,7 @@ impl Provider for CliAgentProvider {
     }
 
     fn summarize(&self, request: &ProviderRequest) -> ProviderResponse {
-        self.invoke(agent_summarize_task(&request.task), request)
+        self.invoke(self.product.agent_task(&request.task), request)
     }
 
     fn classify(&self, request: &ProviderRequest) -> ProviderResponse {

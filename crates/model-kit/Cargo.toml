@@ -1,0 +1,20 @@
+[package]
+name = "model-kit"
+version.workspace = true
+description = "Calls local and remote models, with privacy modes and an audit record"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hex = "0.4"
+regex = "1"
+serde_json = "1"
+sha2 = "0.10"
+shlex = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

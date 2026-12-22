@@ -1,24 +1,23 @@
-//! Audited external-command provider (ports `verlato/providers/plugin.py`).
+//! Audited external-command provider.
 //!
-//! Verlato owns prompts, evidence, response schema and validation: the plugin receives one
-//! JSON request on stdin (`verlato.model_plugin.request.v1`) and answers with JSON on stdout,
+//! The product owns prompts, evidence, response schema and validation: the plugin receives one
+//! JSON request on stdin (`<product>.model_plugin.request.v1`) and answers with JSON on stdout,
 //! echoing `request_hash`.
 
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-use super::process::{run_command, Env, RunError};
-use super::{
-    messages_for_request, request_audit, summarize_task, Provider, ProviderRequest,
-    ProviderResponse,
-};
+use crate::process::{run_command, Env, RunError};
 use crate::pyjson;
+use crate::{
+    messages_for_request, request_audit, Product, Provider, ProviderRequest, ProviderResponse,
+};
 
-pub const PLUGIN_REQUEST_SCHEMA: &str = "verlato.model_plugin.request.v1";
 const DEFAULT_PLUGIN_TIMEOUT_SECONDS: f64 = 30.0;
 const MAX_STDERR_CHARS: usize = 4000;
 
 pub struct PluginProvider {
+    product: &'static Product,
     id: String,
     display_name: String,
     capabilities: Map<String, Value>,
@@ -40,7 +39,7 @@ fn text_field(manifest: &Map<String, Value>, key: &str) -> Option<String> {
         })
 }
 
-/// Python's `f"{value:g}"` for the timeout values Verlato prints.
+/// Python's `f"{value:g}"` for the timeout values in messages.
 pub fn format_g(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e16 {
         format!("{}", value as i64)
@@ -50,7 +49,9 @@ pub fn format_g(value: f64) -> String {
 }
 
 impl PluginProvider {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
+        product: &'static Product,
         manifest: &Map<String, Value>,
         command: Vec<String>,
         plugin_config: Map<String, Value>,
@@ -64,19 +65,16 @@ impl PluginProvider {
             .or_else(|| text_field(manifest, "name"))
             .unwrap_or_else(|| id.clone());
         let command = if command.is_empty() {
-            super::command_list(manifest.get("command"))
+            crate::command_list(manifest.get("command"))
         } else {
             command
         };
         let model = model
             .filter(|m| !m.is_empty())
-            .or_else(|| {
-                std::env::var("VERLATO_PLUGIN_MODEL")
-                    .ok()
-                    .filter(|m| !m.is_empty())
-            })
+            .or_else(|| product.env("PLUGIN_MODEL").filter(|m| !m.is_empty()))
             .unwrap_or_else(|| id.clone());
         PluginProvider {
+            product,
             capabilities: manifest
                 .get("capabilities")
                 .and_then(Value::as_object)
@@ -115,10 +113,16 @@ impl PluginProvider {
                 Map::new(),
             );
         }
-        let messages = messages_for_request(request, task);
-        let audit = request_audit(request, &format!("plugin:{}", self.id), &model, &messages);
+        let messages = messages_for_request(self.product, request, task);
+        let audit = request_audit(
+            self.product,
+            request,
+            &format!("plugin:{}", self.id),
+            &model,
+            &messages,
+        );
         let payload = json!({
-            "schema": PLUGIN_REQUEST_SCHEMA,
+            "schema": format!("{}.model_plugin.request.v1", self.product.id),
             "plugin": {
                 "id": self.id,
                 "display_name": self.display_name,
@@ -304,7 +308,7 @@ impl Provider for PluginProvider {
     }
 
     fn summarize(&self, request: &ProviderRequest) -> ProviderResponse {
-        self.invoke(summarize_task(&request.task), request)
+        self.invoke(self.product.task(&request.task), request)
     }
 
     fn classify(&self, request: &ProviderRequest) -> ProviderResponse {

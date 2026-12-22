@@ -1,13 +1,13 @@
-//! GitHub Models chat completions provider (ports `verlato/providers/github_copilot.py`).
+//! GitHub Models chat completions provider.
 
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-use super::http::{post_json, HttpError};
-use super::model_log;
-use super::process::{run_command, which, Env};
-use super::{default_system_prompt, Provider, ProviderRequest, ProviderResponse};
+use crate::http::{post_json, HttpError};
+use crate::model_log;
+use crate::process::{run_command, which, Env};
 use crate::pyjson::py_len;
+use crate::{Product, Provider, ProviderRequest, ProviderResponse};
 
 pub const DEFAULT_GITHUB_MODELS_ENDPOINT: &str =
     "https://models.github.ai/inference/chat/completions";
@@ -16,6 +16,7 @@ const GITHUB_MODELS_API_VERSION: &str = "2022-11-28";
 const TIMEOUT_SECONDS: f64 = 20.0;
 
 pub struct GitHubModelsProvider {
+    product: &'static Product,
     endpoint: String,
     token: Option<String>,
     model: String,
@@ -126,18 +127,23 @@ fn py_str(value: &Value) -> String {
 }
 
 impl GitHubModelsProvider {
-    pub fn new(endpoint: Option<String>, model: Option<String>) -> GitHubModelsProvider {
+    pub fn new(
+        product: &'static Product,
+        endpoint: Option<String>,
+        model: Option<String>,
+    ) -> GitHubModelsProvider {
         let env = |name: &str| non_empty(std::env::var(name).ok());
         GitHubModelsProvider {
+            product,
             endpoint: non_empty(endpoint)
-                .or_else(|| env("VERLATO_GITHUB_MODELS_ENDPOINT"))
+                .or_else(|| non_empty(product.env("GITHUB_MODELS_ENDPOINT")))
                 .unwrap_or_else(|| DEFAULT_GITHUB_MODELS_ENDPOINT.into()),
             token: env("GITHUB_TOKEN")
                 .or_else(|| env("GH_TOKEN"))
                 .or_else(gh_cli_token),
             model: normalize_model_id(
                 &non_empty(model)
-                    .or_else(|| env("VERLATO_GITHUB_MODEL"))
+                    .or_else(|| non_empty(product.env("GITHUB_MODEL")))
                     .unwrap_or_else(|| DEFAULT_GITHUB_MODELS_MODEL.into()),
             ),
         }
@@ -145,8 +151,9 @@ impl GitHubModelsProvider {
 
     fn trace(&self, message: &str, error: bool) {
         model_log::emit(
+            self.product,
             message,
-            "verlato.model.github_copilot",
+            "github_copilot",
             Map::from_iter([
                 ("provider".to_owned(), json!("github-copilot")),
                 ("model".to_owned(), json!(self.model)),
@@ -173,7 +180,7 @@ impl GitHubModelsProvider {
             "model": self.model,
             "temperature": 0.1,
             "messages": [
-                {"role": "system", "content": default_system_prompt(task)},
+                {"role": "system", "content": (self.product.system_prompt)(task)},
                 {"role": "user", "content": request.prompt},
             ],
         });
@@ -315,14 +322,6 @@ impl GitHubModelsProvider {
     }
 }
 
-/// GitHub Models and the CLI agents forward only the conventional-commit tasks as themselves.
-pub fn agent_summarize_task(task: &str) -> &str {
-    match task {
-        "infer-conventional" | "derive-conventional" | "draft-conventional" => task,
-        _ => "summarize",
-    }
-}
-
 impl Provider for GitHubModelsProvider {
     fn class_name(&self) -> &'static str {
         "GitHubCopilotProvider"
@@ -333,7 +332,7 @@ impl Provider for GitHubModelsProvider {
     }
 
     fn summarize(&self, request: &ProviderRequest) -> ProviderResponse {
-        self.invoke(agent_summarize_task(&request.task), request)
+        self.invoke(self.product.agent_task(&request.task), request)
     }
 
     fn classify(&self, request: &ProviderRequest) -> ProviderResponse {

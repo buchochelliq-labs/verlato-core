@@ -22,7 +22,8 @@ workflow reruns them on the tagged commit.
 
 | Suite | Where | What |
 |---|---|---|
-| Rust unit tests | `crates/verlato/src/**` (`#[cfg(test)]`) | classification, grouping, rendering, state migrations, providers (with fake servers), the service and MCP protocols, `pyjson` |
+| Rust unit tests | `crates/verlato/src/**` (`#[cfg(test)]`) | classification, grouping, rendering, state migrations, the service and MCP protocols |
+| Model calls | `crates/model-kit/src/**`, `crates/model-kit/tests/product.rs` | providers, privacy modes and audits (with fake servers), `pyjson`, and the crate used by a product that is not Verlato |
 | Extension points | `crates/verlato/tests/extensions.rs` | an out-of-crate extension registering one of every point |
 | Python package | `tests/test_python_package.py` | the bindings: `run`, `call`, `ServiceError`, the packaged parser bundle, version agreement with Cargo |
 | Parity | `tests/test_rust_parity.py` + `tests/golden/parity/` | the native runtime against recorded answers of the retired Python implementation |

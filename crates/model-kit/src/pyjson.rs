@@ -1,8 +1,8 @@
-//! Byte-exact emulation of Python's `json.dumps` for the options Verlato uses.
+//! Byte-exact emulation of Python's `json.dumps` for the options model requests use.
 //!
 //! Model request hashes, plugin payloads and size accounting are computed over Python's JSON
-//! text (`sort_keys=True`, `ensure_ascii`, default or compact separators), so the native
-//! runtime must produce the same bytes to keep request hashes and audits identical.
+//! text (`sort_keys=True`, `ensure_ascii`, default or compact separators), so every
+//! product must produce the same bytes to keep request hashes and audits identical.
 
 use serde_json::{Number, Value};
 use std::fmt::Write as _;

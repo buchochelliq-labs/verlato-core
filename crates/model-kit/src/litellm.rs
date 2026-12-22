@@ -1,12 +1,11 @@
-//! LiteLLM / OpenAI-compatible chat completions provider (ports `verlato/providers/litellm.py`).
+//! LiteLLM / OpenAI-compatible chat completions provider.
 
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-use super::http::{post_json, HttpError};
-use super::{
-    messages_for_request, request_audit, summarize_task, Provider, ProviderRequest,
-    ProviderResponse,
+use crate::http::{post_json, HttpError};
+use crate::{
+    messages_for_request, request_audit, Product, Provider, ProviderRequest, ProviderResponse,
 };
 
 pub const DEFAULT_LITELLM_ENDPOINT: &str = "http://127.0.0.1:4000/v1/chat/completions";
@@ -16,6 +15,7 @@ pub const DEFAULT_LITELLM_MAX_TOKENS: i64 = 1024;
 const MAX_LITELLM_SUGGEST_MAX_TOKENS: i64 = 4096;
 
 pub struct LiteLlmProvider {
+    product: &'static Product,
     endpoint: String,
     model: String,
     suggest_model: Option<String>,
@@ -28,12 +28,9 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
-fn env(name: &str) -> Option<String> {
-    non_empty(std::env::var(name).ok())
-}
-
 impl LiteLlmProvider {
     pub fn new(
+        product: &'static Product,
         endpoint: Option<String>,
         model: Option<String>,
         suggest_model: Option<String>,
@@ -41,25 +38,26 @@ impl LiteLlmProvider {
         timeout_seconds: Option<f64>,
         max_tokens: Option<i64>,
     ) -> LiteLlmProvider {
-        let max_tokens = match std::env::var("VERLATO_LITELLM_MAX_TOKENS")
-            .ok()
+        let max_tokens = match product
+            .env("LITELLM_MAX_TOKENS")
             .filter(|v| !v.trim().is_empty())
             .and_then(|v| v.trim().parse::<i64>().ok())
         {
             Some(value) => value.max(0),
             None => max_tokens.map_or(DEFAULT_LITELLM_MAX_TOKENS, |v| v.max(0)),
         };
+        let env = |name: &str| non_empty(product.env(name));
         LiteLlmProvider {
+            product,
             endpoint: non_empty(endpoint)
-                .or_else(|| env("VERLATO_LITELLM_ENDPOINT"))
+                .or_else(|| env("LITELLM_ENDPOINT"))
                 .unwrap_or_else(|| DEFAULT_LITELLM_ENDPOINT.into()),
             model: non_empty(model)
-                .or_else(|| env("VERLATO_LITELLM_MODEL"))
+                .or_else(|| env("LITELLM_MODEL"))
                 .unwrap_or_else(|| DEFAULT_LITELLM_MODEL.into()),
-            suggest_model: non_empty(suggest_model)
-                .or_else(|| env("VERLATO_LITELLM_SUGGEST_MODEL")),
+            suggest_model: non_empty(suggest_model).or_else(|| env("LITELLM_SUGGEST_MODEL")),
             api_key_env: non_empty(api_key_env)
-                .or_else(|| env("VERLATO_LITELLM_API_KEY_ENV"))
+                .or_else(|| env("LITELLM_API_KEY_ENV"))
                 .unwrap_or_else(|| "LITELLM_API_KEY".into()),
             timeout_seconds: timeout_seconds
                 .filter(|t| *t > 0.0)
@@ -92,17 +90,18 @@ impl LiteLlmProvider {
     fn invoke(&self, task: &str, request: &ProviderRequest) -> ProviderResponse {
         let model = self.task_model(task).to_owned();
         let label = format!("litellm:{model}");
-        let messages = messages_for_request(request, task);
-        let audit = request_audit(request, "litellm", &model, &messages);
+        let messages = messages_for_request(self.product, request, task);
+        let audit = request_audit(self.product, request, "litellm", &model, &messages);
+        let id = self.product.id;
         let mut body = json!({
             "model": model,
             "temperature": 0.1,
             "messages": messages,
             "metadata": {
-                "verlato_request_hash": audit["request_hash"],
-                "verlato_prompt_hash": audit["prompt_hash"],
-                "verlato_evidence_hash": audit["evidence_hash"],
-                "verlato_schema_hash": audit["schema_hash"],
+                format!("{id}_request_hash"): audit["request_hash"],
+                format!("{id}_prompt_hash"): audit["prompt_hash"],
+                format!("{id}_evidence_hash"): audit["evidence_hash"],
+                format!("{id}_schema_hash"): audit["schema_hash"],
             },
         });
         let max_tokens = self.max_tokens_for_task(task, request);
@@ -115,7 +114,7 @@ impl LiteLlmProvider {
             schema => {
                 body["response_format"] = json!({
                     "type": "json_schema",
-                    "json_schema": {"name": format!("verlato_{task}_response"), "schema": schema, "strict": true},
+                    "json_schema": {"name": format!("{id}_{task}_response"), "schema": schema, "strict": true},
                 })
             }
         }
@@ -123,7 +122,9 @@ impl LiteLlmProvider {
             ("Accept", "application/json".to_owned()),
             ("Content-Type", "application/json".to_owned()),
         ];
-        if let Some(key) = env("VERLATO_LITELLM_API_KEY").or_else(|| env(&self.api_key_env)) {
+        let key = non_empty(self.product.env("LITELLM_API_KEY"))
+            .or_else(|| non_empty(std::env::var(&self.api_key_env).ok()));
+        if let Some(key) = key {
             headers.push(("Authorization", format!("Bearer {key}")));
         }
         let audit_only = || Map::from_iter([("audit".to_owned(), Value::Object(audit.clone()))]);
@@ -234,7 +235,7 @@ impl Provider for LiteLlmProvider {
     }
 
     fn summarize(&self, request: &ProviderRequest) -> ProviderResponse {
-        self.invoke(summarize_task(&request.task), request)
+        self.invoke(self.product.task(&request.task), request)
     }
 
     fn classify(&self, request: &ProviderRequest) -> ProviderResponse {

@@ -33,7 +33,6 @@ pub mod models;
 pub mod pipeline;
 pub mod prose;
 pub mod providers;
-pub mod pyjson;
 pub mod semantic;
 pub mod service;
 pub mod store;
@@ -41,3 +40,5 @@ pub mod suggest;
 pub mod suggestion_cache;
 pub mod suggestion_tools;
 pub mod vocab;
+
+pub use model_kit::pyjson;
