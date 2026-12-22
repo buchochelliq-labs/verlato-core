@@ -38,7 +38,7 @@ semantic review:
 
 ```markdown
 ### Changed
-- Big change across areas (frontend). Changed the signature of `render` (possible breaking change) (PR #12).
+- Big change across areas. Changed the signature of `render` (possible breaking change) (PR #12).
 - Updated app helpers. Removed `gone` (possible breaking change); added optional parameters to `greet`; added `fresh`.
 ```
 
