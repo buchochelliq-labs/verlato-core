@@ -4,7 +4,8 @@
 // Runs each command in the demo repository, converts its output (ANSI colours included, if
 // any) to HTML, frames it as a dark terminal window and captures it with Playwright.
 //
-// Usage: node scripts/screenshots/cli.js --repo DIR [--out docs/assets/screenshots]
+// Usage: node scripts/screenshots/cli.js --repo DIR [--fresh-repo DIR] [--changelog-repo DIR]
+//        [--out docs/assets/screenshots]
 // Needs: `verlato` on PATH (and its parser bundle).
 "use strict";
 
@@ -15,13 +16,44 @@ const { spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..", "..");
 
+const PREVIEW = ["verlato", "draft", "preview", "--from-latest-tag", "--version", "v1.1.0"];
+
+// Each session runs in one of the demo repositories capture.sh makes: `repo` (reviewed, the
+// default), `fresh` (nobody has reviewed it) or `changelog` (custom sections in verlato.json).
+// A command is an argv array, or {shell, show} to run a pipeline and show it as typed.
 const SESSIONS = [
   { name: "cli-help", commands: [["verlato", "--help"]], width: 820 },
   { name: "cli-doctor-engine", commands: [["verlato", "doctor", "engine"]], width: 820 },
+  { name: "cli-draft-preview", commands: [PREVIEW], width: 980 },
+  // The same unreviewed draft as before 0.2.0-beta.2 (the evidence summary) and now (prose).
   {
-    name: "cli-draft-preview",
-    commands: [["verlato", "draft", "preview", "--from-latest-tag", "--version", "v1.1.0"]],
+    name: "cli-summary-evidence",
+    repo: "fresh",
+    env: { VERLATO_SUMMARY_STYLE: "evidence" },
+    commands: [{ shell: PREVIEW.join(" "), show: `VERLATO_SUMMARY_STYLE=evidence ${PREVIEW.join(" ")}` }],
     width: 980,
+  },
+  { name: "cli-summary-prose", repo: "fresh", commands: [PREVIEW], width: 980 },
+  // Custom sections and a fragment, then the stats of the same draft.
+  {
+    name: "cli-changelog-sections",
+    repo: "changelog",
+    commands: [
+      ["cat", "verlato.json"],
+      ["verlato", "fragment", "new", "--pr", "12", "--section", "added",
+        "Export a board as CSV with export_csv(board), including each task's tags."],
+      PREVIEW,
+    ],
+    width: 980,
+  },
+  {
+    name: "cli-draft-stats",
+    repo: "changelog",
+    commands: [{
+      shell: "verlato draft json --from-latest-tag --stats | jq '.stats | del(.sections)'",
+      show: "verlato draft json --from-latest-tag --stats | jq '.stats | del(.sections)'",
+    }],
+    width: 820,
   },
 ];
 
@@ -69,20 +101,25 @@ function highlight(text) {
     .join("\n");
 }
 
+/** Quote an argument the way a person would type it. */
+function shellWord(word) {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `"${word.replace(/(["\\$`])/g, "\\$1")}"`;
+}
+
 function render(session, repo) {
   const blocks = [];
-  for (const argv of session.commands) {
-    const result = spawnSync(argv[0], argv.slice(1), {
-      cwd: repo,
-      encoding: "utf8",
-      env: { ...process.env, COLUMNS: "96", CLICOLOR_FORCE: "1" },
-    });
+  for (const command of session.commands) {
+    const env = { ...process.env, COLUMNS: "96", CLICOLOR_FORCE: "1", ...(session.env || {}) };
+    const [file, args, shown] = Array.isArray(command)
+      ? [command[0], command.slice(1), command.map(shellWord).join(" ")]
+      : ["bash", ["-o", "pipefail", "-c", command.shell], command.show];
+    const result = spawnSync(file, args, { cwd: repo, encoding: "utf8", env });
     if (result.status !== 0) {
-      throw new Error(`${argv.join(" ")} failed (${result.status}): ${result.stderr}`);
+      throw new Error(`${shown} failed (${result.status}): ${result.stderr}`);
     }
     const output = result.stdout.replace(/\s+$/, "");
     const body = output.includes("\x1b[") ? ansiToHtml(output) : highlight(escapeHtml(output));
-    blocks.push(`<div><span class="prompt">${path.basename(repo)} $</span> ${escapeHtml(argv.join(" "))}</div><div>${body}</div>`);
+    blocks.push(`<div><span class="prompt">${path.basename(repo)} $</span> ${escapeHtml(shown)}</div>${output ? `<div>${body}</div>` : ""}`);
   }
   return terminalPage(blocks.join("\n"));
 }
@@ -105,7 +142,8 @@ function terminalPage(body) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  const repo = path.resolve(argv[argv.indexOf("--repo") + 1]);
+  const option = (name) => (argv.indexOf(name) >= 0 ? path.resolve(argv[argv.indexOf(name) + 1]) : null);
+  const repos = { repo: option("--repo"), fresh: option("--fresh-repo"), changelog: option("--changelog-repo") };
   const outIndex = argv.indexOf("--out");
   const out = outIndex >= 0 ? path.resolve(argv[outIndex + 1]) : path.join(ROOT, "docs", "assets", "screenshots");
   fs.mkdirSync(out, { recursive: true });
@@ -113,6 +151,11 @@ async function main() {
   const browser = await chromium.launch();
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "verlato-cli-shots-"));
   for (const session of SESSIONS) {
+    const repo = repos[session.repo || "repo"];
+    if (!repo) {
+      console.log(`skipped ${session.name}: no --${session.repo}-repo given`);
+      continue;
+    }
     const file = path.join(staging, `${session.name}.html`);
     fs.writeFileSync(file, render(session, repo));
     const page = await browser.newPage({ viewport: { width: session.width, height: 400 }, deviceScaleFactor: 2 });

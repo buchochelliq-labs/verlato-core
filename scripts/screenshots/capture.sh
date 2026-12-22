@@ -32,9 +32,15 @@ verlato draft review --base v1.0.0 --id "$(item 'docs:')" --status accepted --re
   --summary "Documented CSV export in the README." >/dev/null
 verlato draft review --base v1.0.0 --id "$(item 'style:')" --status hidden --reviewer demo-dev >/dev/null
 
+# An unreviewed copy for the summary-style comparison, and one with custom changelog sections
+# for the sections, fragments and stats captures.
+compare="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/compare")"
+changelog="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/changelog")"
+cp "$root/scripts/screenshots/changelog-sections.json" "$changelog/verlato.json"
+
 out="$root/docs/assets/screenshots"
 node "$root/scripts/screenshots/vscode_views.js" --repo "$repo" --out "$out"
-node "$root/scripts/screenshots/cli.js" --repo "$repo" --out "$out"
+node "$root/scripts/screenshots/cli.js" --repo "$repo" --fresh-repo "$compare" --changelog-repo "$changelog" --out "$out"
 cp "$out/vscode-semantic-review.png" "$root/vscode-extension/media/semantic-review.png"
 # The recordings start from a repository nobody has reviewed yet.
 fresh="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/recording")"
