@@ -125,7 +125,7 @@ The `github-release` format (`draft preview`, `render --format github-release`):
 ## v1.1.0 - 2026-11-10
 
 ### Added
-- Export a board as CSV. Added `export_csv` (PR #12).
+- Export a board as CSV (PR #12).
 
 ### Fixed
 - Rejected tasks with empty titles. Renamed `open_tasks` to `pending`; added `overdue` (possible breaking change).
@@ -136,8 +136,11 @@ reads `- <title> (PR #12): <summary>` instead, as in Verlato 0.1 (see
 [Summaries](../guide/concepts.md#summaries)).
 
 The `changelog` format uses `### v1.1.0 (2026-11-10)` as the release heading. With
-`--include-confidence` / `--include-provenance`, each entry ends with
-`[confidence 0.74; source v1.0.0..HEAD]`.
+`--include-confidence` / `--include-provenance`, each entry ends with the item's confidence,
+commits and evidence summary, `[confidence 0.74; commit 3f2a9c1; evidence: IntentumDiff
+semantic review: …]`, and the range is printed once above the sections (`Range:
+`v1.0.0..HEAD``). With `summary_style: "evidence"` the provenance is the range on each entry
+(`[confidence 0.74; source v1.0.0..HEAD]`), as in Verlato 0.1.
 
 ## Other JSON documents
 

@@ -59,14 +59,18 @@ fn render_sections(
             if include_confidence {
                 extras.push(format!("confidence {:.2}", item.confidence));
             }
-            if include_provenance {
+            if include_provenance && style == SummaryStyle::Prose {
+                // The range is the same for every item: it is printed once, above the sections.
+                // Each line gets what is its own: its commits and the evidence behind it.
+                extras.extend(item_provenance(item));
+            } else if include_provenance {
                 extras.push(format!(
                     "source {}..{}",
                     item.source.base_ref, item.source.head_ref
                 ));
-                if !item.lineage_releases.is_empty() {
-                    extras.push(format!("prior {}", item.lineage_releases.join(", ")));
-                }
+            }
+            if include_provenance && !item.lineage_releases.is_empty() {
+                extras.push(format!("prior {}", item.lineage_releases.join(", ")));
             }
             let suffix = if extras.is_empty() {
                 String::new()
@@ -93,6 +97,16 @@ fn render_sections(
         }
         lines.push(String::new());
     }
+    if include_provenance && style == SummaryStyle::Prose && !lines.is_empty() {
+        let mut ranges: Vec<String> = items
+            .iter()
+            .map(|i| format!("{}..{}", i.source.base_ref, i.source.head_ref))
+            .collect();
+        ranges.dedup();
+        if ranges.len() == 1 {
+            lines.splice(0..0, [format!("Range: `{}`", ranges[0]), String::new()]);
+        }
+    }
     if lines.is_empty() {
         lines.extend([
             "### No Changes".to_owned(),
@@ -101,6 +115,37 @@ fn render_sections(
         ]);
     }
     lines
+}
+
+/// An item's commits and evidence summary, for `--include-provenance`.
+fn item_provenance(item: &ChangeItem) -> Vec<String> {
+    let mut extras = Vec::new();
+    let shas: Vec<String> = item
+        .source
+        .commit_shas
+        .iter()
+        .map(|sha| sha.chars().take(7).collect())
+        .collect();
+    match shas.len() {
+        0 => {}
+        1 => extras.push(format!("commit {}", shas[0])),
+        n if n <= 3 => extras.push(format!("commits {}", shas.join(", "))),
+        n => extras.push(format!(
+            "commits {} and {} more",
+            shas[..2].join(", "),
+            n - 2
+        )),
+    }
+    if let Some(evidence) = item
+        .evidence
+        .diff_summary
+        .get("summary")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        extras.push(format!("evidence: {}", evidence.trim()));
+    }
+    extras
 }
 
 fn finish(header: String, body: Vec<String>) -> String {

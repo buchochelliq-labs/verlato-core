@@ -217,6 +217,9 @@ def _evidence_summaries(monkeypatch):
     # diagnostic evidence summary. The native default is now a release-note sentence
     # (`summary_style: prose`, covered by tests/test_summary_style.py); compare the evidence style.
     monkeypatch.setenv("VERLATO_SUMMARY_STYLE", "evidence")
+    # It also split a PR into one changeset per area it touched; the native default keeps one
+    # changeset per PR (`split_prs_by_area`, covered by the grouper's tests).
+    monkeypatch.setenv("VERLATO_SPLIT_PRS_BY_AREA", "1")
 
 
 @pytest.fixture(autouse=True)

@@ -239,6 +239,22 @@ impl Config {
             .unwrap_or(self.summary_style)
     }
 
+    /// `VERLATO_SPLIT_PRS_BY_AREA` > config (`split_prs_by_area`) > `false`: split a PR into one
+    /// item per user-facing area it touches, as Verlato did before 0.2.0-beta.3.
+    pub fn split_prs_by_area(&self) -> bool {
+        match std::env::var("VERLATO_SPLIT_PRS_BY_AREA") {
+            Ok(v) if !v.trim().is_empty() => matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            _ => self
+                .raw
+                .get("split_prs_by_area")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+
     pub fn feedback_include_text(&self) -> bool {
         match std::env::var("VERLATO_FEEDBACK_INCLUDE_TEXT") {
             Ok(v) => matches!(
