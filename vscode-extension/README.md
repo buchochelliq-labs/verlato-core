@@ -18,6 +18,27 @@ review are routed to **needs-review**.
 
 ![Drafting, reviewing and writing release notes in the Release Notes view](media/workflow.gif)
 
+## What's new in 0.2.1
+
+- **Redesigned around draft, review, write.** A first-run screen with one **Draft release
+  notes** button, review progress and filters, warnings on the change they concern, **Edit**
+  in place, **Reword** with a model, and a pinned bar that writes the notes.
+- **Release notes that read like release notes without a model:** "Rejected tasks with empty
+  titles. Renamed `open_tasks` to `pending` (possible breaking change); added `overdue`."
+  instead of the raw evidence.
+- **No setup:** the native runtime downloads itself and is checked against the release's
+  `SHA256SUMS`.
+- **Readable in every theme:** `verlato.appearance` follows your VS Code theme, light or dark.
+- A status bar item counts the changes that need review, and **Verlato: Get Started** walks
+  through the flow.
+
+| Before (0.2.0) | 0.2.1 |
+|---|---|
+| <img src="https://raw.githubusercontent.com/buchochelliq-labs/verlato-core/main/docs/assets/showcase/vscode-before-0.2.0-beta.1.png" width="280" alt="The Control view in 0.2.0"> | <img src="https://raw.githubusercontent.com/buchochelliq-labs/verlato-core/main/docs/assets/screenshots/vscode-control.png" width="280" alt="The Release Notes view in 0.2.1"> |
+
+See [What's new in Verlato 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/)
+for more before-and-after examples.
+
 ## Features
 
 ![A change with what Verlato found in the code](media/semantic-review.png)

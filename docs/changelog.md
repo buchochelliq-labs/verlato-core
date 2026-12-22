@@ -3,6 +3,32 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
+## Unreleased
+
+### Changed
+- A pull request is one item, titled like the pull request: from GitHub's read-only API when a token is
+  available (`github_lookup: "off"` turns it off), otherwise from the merge commit's body, the branch's
+  commits or the branch name. Areas stay in the item's evidence; `split_prs_by_area: true` restores one
+  item per area. In the prose style a PR's line is its title, plus the first sentence of its
+  description when known. Items that used to be split get new ids (#37, #38, #42).
+- Everything that calls a model (providers, privacy modes, request audits, the model log) moved into a
+  new crate, `crates/model-kit`, with no Verlato prompts or wording, so other programs can use it.
+  Verlato's settings, logs, schemas and audit hashes are unchanged; `verlato::providers` keeps its
+  names, prompts and the stub and mock providers.
+
+### Fixed
+- A range that starts at a squash-merged, tagged release no longer brings back the released pull
+  requests: Verlato starts at the first-parent commit with the tag's tree, and says so (#36).
+
+### Documentation
+- A [What's new in Verlato 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/) page with
+  real before-and-after output: prose vs evidence summaries, what a model is given vs a raw diff, the
+  extension before and after its redesign, default vs custom changelog sections, and native vs Python
+  timings on a 28-commit range.
+- New generated captures: the summary styles side by side, custom sections with a fragment, and
+  `draft json --stats`; every screenshot and recording regenerated. The READMEs show the new features.
+- The technical guide explains using `model-kit` on its own.
+
 ## 0.2.0-beta.2 (2026-12-21)
 
 The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases

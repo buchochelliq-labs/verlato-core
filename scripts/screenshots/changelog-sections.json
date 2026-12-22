@@ -1,0 +1,11 @@
+{
+  "provider": {"name": "mock"},
+  "changelog": {
+    "sections": [
+      {"id": "features", "title": "✨ Features", "aliases": ["added"]},
+      {"id": "fixed", "title": "🐛 Bug Fixes"},
+      {"id": "maintenance", "title": "🧹 Maintenance", "aliases": ["refactoring", "build", "internal"]}
+    ],
+    "hide": ["documentation"]
+  }
+}

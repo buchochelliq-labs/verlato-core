@@ -26,6 +26,36 @@ allow it.
 
 ![Drafting, reviewing and writing release notes in the Verlato VS Code view](docs/assets/recordings/vscode-workflow.gif)
 
+## What's new in 0.2
+
+- **Release notes that read like release notes, with no model.** Each line is written from the
+  title and the semantic review, and a vague `wip` commit is described by what it did:
+
+  | Before (the evidence, word for word) | 0.2 |
+  |---|---|
+  | `fix: reject tasks with empty titles: IntentumDiff semantic review: additive changes only; 1 file(s) reviewed; groups: meaningful:4, refactoring:1, noise:1; added: overdue; renamed: open_tasks -> pending; …` | ``Rejected tasks with empty titles. Renamed `open_tasks` to `pending` (possible breaking change); added `overdue`.`` |
+
+- **One line per pull request, titled like the pull request**, not `Merge pull request #12 from …`,
+  and ranges that start right after a squash-merged release.
+- **A VS Code view built around draft, review, write:** one button to draft, warnings on the
+  change they concern, Edit in place, Reword with a model, and a pinned bar that writes
+  `CHANGELOG.md`.
+
+  | 0.2.0-beta.1 | 0.2 |
+  |---|---|
+  | <img src="docs/assets/showcase/vscode-before-0.2.0-beta.1.png" width="300" alt="The Control view before the redesign"> | <img src="docs/assets/screenshots/vscode-control.png" width="300" alt="The Release Notes view in 0.2"> |
+
+- **Your changelog's own sections:** rename, merge, reorder and hide sections, keep the
+  headings your `CHANGELOG.md` already uses, write notes by hand in `changelog.d/`
+  (`verlato fragment new`), require Conventional Commits, and get stats with
+  `draft json --stats`.
+- **One native program**, about three times faster than the old Python implementation on a
+  real 28-commit range, with wheels, release bundles and the extension for Linux, macOS and
+  Windows.
+
+More, with real before-and-after output:
+[What's new in Verlato 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/).
+
 ## Install
 
 Verlato 0.2.0-beta.2 is a **pre-release**, so installers need to be told to accept it:
@@ -63,14 +93,25 @@ verlato generate --base <previous-tag> --head v1.1.0
 verlato state mark-published --version v1.1.0 --all-unpublished
 ```
 
+Write a note by hand, or shape the sections, and preview again:
+
+```sh
+verlato fragment new --pr 12 --section added "Export a board as CSV, including each task's tags."
+verlato draft json --from-latest-tag --stats    # per-section counts, suggested SemVer bump
+```
+
 Want better wording? Run a local [Ollama](https://ollama.com) model and try
-`verlato draft suggest --from-latest-tag --all-visible --preview`.
+`verlato draft suggest --from-latest-tag --all-visible --preview`, or connect an agent such as
+Claude Code, Codex or GitHub Copilot to `verlato serve`
+([the MCP server](https://buchochelliq-labs.github.io/verlato-core/guide/mcp/)).
 
 ## Learn more
 
+- [What's new in 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/)
 - [Getting started](https://buchochelliq-labs.github.io/verlato-core/getting-started/)
 - User guide: [the command line](https://buchochelliq-labs.github.io/verlato-core/guide/cli/),
   [the VS Code extension](https://buchochelliq-labs.github.io/verlato-core/guide/vscode/),
+  [changelog sections and fragments](https://buchochelliq-labs.github.io/verlato-core/guide/changelog/),
   [models](https://buchochelliq-labs.github.io/verlato-core/guide/models/),
   [privacy modes](https://buchochelliq-labs.github.io/verlato-core/guide/privacy/),
   [the MCP server](https://buchochelliq-labs.github.io/verlato-core/guide/mcp/)
