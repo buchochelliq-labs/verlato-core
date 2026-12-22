@@ -166,7 +166,7 @@ plan and `site build --site docs` builds into `site/`.
 
 ## Keeping rab current
 
-`.github/rab/` and `.github/workflows/rab-build.yml` are an installed, pinned copy (rab v2.4.2, the latest
+`.github/rab/` and `.github/workflows/rab-build.yml` are an installed, pinned copy (rab v2.4.5, the latest
 tagged release; `.github/rab/manifest.json` records the version and commit); do not edit them (CI runs
 `release.py vendored`, which fails on any change). To update rab, clone its repository at the release tag
 and run `python3 ../release-asset-bundle/scripts/release.py install` from the repository root, then open
