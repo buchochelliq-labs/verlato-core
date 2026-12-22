@@ -547,6 +547,44 @@ mod tests {
     }
 
     #[test]
+    fn item_ids_do_not_depend_on_what_the_api_added() {
+        // Offline, a merge-commit PR has its local title and no labels; online, its real title
+        // and an area label. Same item, same id: review decisions must survive either way.
+        let files = vec![crate::models::ChangedFile {
+            path: "server/handler.py".into(),
+            status: "modified".into(),
+            patch: String::new(),
+        }];
+        let group = |title: &str, labels: &[&str]| crate::models::ChangeGroup {
+            pr: Some(PullRequest {
+                number: 9,
+                title: title.into(),
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+                files: files.clone(),
+                subject: "Merge pull request #9 from o/fix/handler".into(),
+                ..PullRequest::default()
+            }),
+            commits: vec![Commit {
+                sha: "b".repeat(40),
+                message: "Merge pull request #9 from o/fix/handler".into(),
+                files: files.clone(),
+                ..Commit::default()
+            }],
+            files: files.clone(),
+            grouping_reason: "Grouped by PR #9.".into(),
+        };
+        let classify = |g: &crate::models::ChangeGroup| {
+            crate::classifier::classify(g, "v1", "HEAD", None, crate::prose::SummaryStyle::Prose)
+        };
+        let offline = classify(&group("Handler", &[]));
+        let online = classify(&group("Handle empty requests", &["api", "bug"]));
+        assert_eq!(online.classification.area, "api");
+        assert_eq!(offline.classification.area, "backend");
+        assert_eq!(online.id, offline.id);
+        assert_eq!(online.checksum, offline.checksum);
+    }
+
+    #[test]
     fn merge_subjects() {
         assert_eq!(
             parse_merge_subject(

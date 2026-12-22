@@ -282,13 +282,24 @@ pub fn classify(
         derived_conventional_commits: derived_conventional_commit_payloads(&group.commits),
         diff_summary: diff_summary(&diff, group),
     };
-    // A PR found by local git keys its checksum on the commit subject it was found from, so a
-    // better title (from the GitHub API or the merge commit) leaves review decisions in place.
-    let checksum_title = pr
-        .map(|p| p.subject.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&title);
-    let checksum = build_checksum(source.pr_number, &source.commit_shas, checksum_title, &area);
+    // A PR found by local git keys its checksum on what local git knows: the commit subject it
+    // was found from, and the area of its files. Its title and labels may come from the GitHub
+    // API, and whether that was reachable must not change the item's id and review state.
+    let local_subject = pr.map(|p| p.subject.trim()).filter(|s| !s.is_empty());
+    let label_area = classify_area(&labels, &diff);
+    let file_area = classify_area(&[], &diff);
+    let checksum_area = if local_subject.is_some() && label_area != file_area && area == label_area
+    {
+        file_area
+    } else {
+        area.clone()
+    };
+    let checksum = build_checksum(
+        source.pr_number,
+        &source.commit_shas,
+        local_subject.unwrap_or(&title),
+        &checksum_area,
+    );
     ChangeItem {
         id: format!("ci_{}", &checksum[..12]),
         source,

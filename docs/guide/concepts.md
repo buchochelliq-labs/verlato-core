@@ -91,7 +91,7 @@ title and its semantic evidence (`summary_style: "prose"`, the default):
   and nothing is claimed that the title or the evidence does not say.
 - A pull request's title already says what it does, so its sentence is the title, followed by
   the first sentence of the PR description when it is known (from the
-  [GitHub API](#pull-request-mapping)). The symbols it added are left to the evidence; a
+  [GitHub API](#pull-request-mapping)) and the whole line still fits. The symbols it added are left to the evidence; a
   possible breaking change is still named. `Big change across areas (#12)` reads "Big change
   across areas. Changed the signature of `render` (possible breaking change)."
 
@@ -149,8 +149,8 @@ Verlato keeps its memory in `.verlato_state.json` at the repository root (change
 Items are matched by a **checksum** of their PR, commits, title and area, so re-running a
 scan
 never duplicates them, and review decisions survive later runs. For a PR found from its commit
-subject, the checksum uses that subject, so a title found later (from the GitHub API or the
-merge commit) keeps the item's id. Commands that change state:
+subject, the checksum uses that subject and the area of its files, so a title or labels found
+later (from the GitHub API or the merge commit) keep the item's id. Commands that change state:
 `generate`, `draft review`, `draft suggest` (when applying), `feedback record`,
 `state mark-published` and `state clear-working`. Everything else only reads.
 

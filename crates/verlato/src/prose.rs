@@ -233,6 +233,9 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
         !titled_pr,
     );
     let mut sentences: Vec<String> = Vec::new();
+    // The PR description's first sentence: added after the title only where the whole line
+    // still fits, so it never pushes a (possible) breaking-change warning out of it.
+    let mut detail: Option<String> = None;
     if vague {
         if let Some(clause) = facts.clause() {
             sentences.push(sentence(&clause));
@@ -257,9 +260,7 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
         }
         sentences.push(sentence(&first));
         if titled_pr {
-            if let Some(detail) = first_sentence(input.body).filter(|d| !same_text(d, &first)) {
-                sentences.push(sentence(&detail));
-            }
+            detail = first_sentence(input.body).filter(|d| !same_text(d, &first));
         }
         if let Some(clause) = facts.clause() {
             sentences.push(sentence(&clause));
@@ -271,6 +272,14 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
     } else if facts.possible_break && !facts.marks_break() {
         let last = sentences.pop().unwrap_or_default();
         sentences.push(before_period(&last, " (possible breaking change)"));
+    }
+    if let Some(detail) = detail {
+        let mut with_detail = sentences.clone();
+        with_detail.insert(1, sentence(&detail));
+        let line = with_detail.join(" ");
+        if line.chars().count() <= MAX_PROSE_CHARS {
+            return line;
+        }
     }
     bound(&sentences.join(" "))
 }
@@ -842,6 +851,48 @@ mod tests {
         assert_eq!(
             pr("Merge pull request #192 from o/fix/x", "", Some(&evidence)),
             "Added `setNoGitRepository`."
+        );
+    }
+
+    #[test]
+    fn descriptions_never_push_out_breaking_changes() {
+        let mut removed = evidence("behavioral");
+        removed.removed_symbols = vec!["reviewFileScore in src/mapper.ts".into()];
+        let title = format!(
+            "Show only engine numbers in the review panel {}",
+            "and more ".repeat(6)
+        );
+        let body = format!(
+            "The panel now shows {}only engine numbers.",
+            "the very same ".repeat(8)
+        );
+        let note = release_note(&ProseInput {
+            title: &title,
+            pr_number: Some(184),
+            kind: "fixed",
+            semantic: Some(&removed),
+            files: &[],
+            body: &body,
+        });
+        assert!(
+            note.ends_with("Removed `reviewFileScore` (possible breaking change)."),
+            "{note}"
+        );
+        assert!(!note.contains("The panel now shows"), "{note}");
+        // The description is accepted on its own, and it still follows a title that leaves room.
+        assert!(first_sentence(&body).is_some());
+        let short = release_note(&ProseInput {
+            title: "Show only engine numbers",
+            pr_number: Some(184),
+            kind: "fixed",
+            semantic: Some(&removed),
+            files: &[],
+            body: "Scores no longer appear next to engine numbers.",
+        });
+        assert_eq!(
+            short,
+            "Show only engine numbers. Scores no longer appear next to engine numbers. Removed \
+             `reviewFileScore` (possible breaking change)."
         );
     }
 
