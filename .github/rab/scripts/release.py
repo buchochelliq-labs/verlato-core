@@ -190,7 +190,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
-VERSION = "2.4.2"
+VERSION = "2.4.5"
 CONFIG = "rab.yml"
 # release-kit 1.x's name for it: still read, with a warning, until rab 3.0.0.
 OLD_CONFIG = "release-kit.yml"
@@ -3473,16 +3473,45 @@ def render_site(site, target, directory):
     return sorted(files)
 
 
+VERIFY_HEADERS = ("server", "via", "age", "cache-control", "x-cache", "x-served-by", "cf-cache-status",
+                  "cf-ray", "x-github-request-id", "last-modified", "content-type", "location")
+
+
 def site_fetch(url):
-    """(status, body) of a GET, with no cache in between."""
-    request = Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
+    """(status, body, details) of a GET, with no cache in between. `details`
+    names the address the request ended at (after redirects) and the
+    response's caching and serving headers, for `verify` to show when what
+    was served is not what was built.
+
+    It asks for `*/*`: with no `Accept`, Cloudflare treats the request as a
+    browser's and Web Analytics adds its beacon `<script>` to an HTML page,
+    so the page served is not the one deployed."""
+    request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*", "Cache-Control": "no-cache"})
+
+    def details(response, headers):
+        found = {"url": response.geturl()} if hasattr(response, "geturl") else {}
+        found.update((name, headers[name]) for name in VERIFY_HEADERS if headers and headers.get(name))
+        return found
     try:
         with urlopen(request, timeout=30) as response:
-            return response.status, response.read()
+            return response.status, response.read(), details(response, response.headers)
     except HTTPError as error:
-        return error.code, b""
+        try:
+            body = error.read(2048)
+        except OSError:
+            body = b""
+        return error.code, body, details(error, error.headers)
     except URLError as error:
-        return 0, str(error.reason).encode()
+        return 0, str(error.reason).encode(), {}
+
+
+def served_details(body, details):
+    """What a host served, in one line: its first bytes and the headers that
+    say who served it and from which cache."""
+    text = " ".join(body[:160].decode("utf-8", "replace").split())
+    parts = [f"first bytes {text!r}"] if body else ["empty body"]
+    parts += [f"{name}: {value}" for name, value in details.items()]
+    return "; ".join(parts)
 
 
 def verify_waits(timeout, delay, max_delay):
@@ -3530,7 +3559,9 @@ def verify_site(site, directory, base_url, fetch=site_fetch, waits=None, sleep=t
         bust = f"rab-verify={int(time.time())}-{attempt}"
         for file in list(pending):
             url = base + quote(file) + "?" + bust
-            status, body = fetch(url)
+            result = fetch(url)
+            status, body = result[0], result[1]
+            details = result[2] if len(result) > 2 else {}
             served = hashlib.sha256(body).hexdigest() if status == 200 else None
             if served == pending[file]:
                 lines.append(f"{base}{file}: sha256 {served} matches the build")
@@ -3538,7 +3569,7 @@ def verify_site(site, directory, base_url, fetch=site_fetch, waits=None, sleep=t
                 problems.pop(file, None)
             else:
                 problems[file] = (f"HTTP {status}" if status != 200 else f"served sha256 {served}") \
-                    + f", built {pending[file]}"
+                    + f", built {pending[file]}" + (f"\n    ({served_details(body, details)})" if details else "")
         if not pending:
             return lines
         if attempt < len(waits):
@@ -3818,8 +3849,10 @@ def install(target=None, kit=KIT):
     target = Path(target) if target else root()
     if target.resolve() == kit.resolve():
         raise RuntimeError("run install from the repository to install into, not from the kit itself")
-    version = subprocess.run(["git", "describe", "--tags", "--always", "--dirty"], cwd=kit, text=True,
-                             capture_output=True).stdout.strip() or f"v{VERSION}"
+    # rab's versions are its vX.Y.Z tags; its release-X.Y.Z tag (on the same
+    # commit, since rab releases itself) names the same version otherwise.
+    version = subprocess.run(["git", "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"], cwd=kit,
+                             text=True, capture_output=True).stdout.strip() or f"v{VERSION}"
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=kit, text=True, capture_output=True).stdout.strip()
     migrated = migrate(target)
     vendor = target / VENDOR
