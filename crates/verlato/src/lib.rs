@@ -28,6 +28,7 @@ pub mod git;
 pub mod grouper;
 pub mod intents;
 pub mod maintenance;
+pub mod manifest;
 pub mod mcp;
 pub mod models;
 pub mod pipeline;
@@ -40,6 +41,7 @@ pub mod store;
 pub mod suggest;
 pub mod suggestion_cache;
 pub mod suggestion_tools;
+pub mod visibility;
 pub mod vocab;
 
 pub use model_kit::pyjson;

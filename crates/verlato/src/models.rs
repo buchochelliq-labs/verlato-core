@@ -49,6 +49,9 @@ pub struct Commit {
     pub inferred_intent: Option<CommitIntent>,
     /// Conventional commit the model derived from the diff alone.
     pub derived_intent: Option<CommitIntent>,
+    /// Manifest files this commit changed only mechanically (`crate::manifest`): a version
+    /// bump, derived activation events, menu regrouping.
+    pub mechanical_files: Vec<String>,
 }
 
 /// A model-inferred or model-derived conventional commit (ports `CommitIntent`).

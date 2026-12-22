@@ -47,9 +47,38 @@ recorded in the item's `commit_signals`:
 |---|---|---|
 | `semantic:<verdict>` | always | |
 | `semantic:partial` | some files could not be reviewed | |
-| `semantic:api-break-candidate` | public-looking symbols removed, renamed or re-signatured outside tests | confidence capped below 0.8, so `needs-review` |
+| `semantic:api-break-candidate` | symbols on the [public surface](#the-public-surface) removed, renamed or re-signatured outside tests | confidence capped below 0.8, so `needs-review` |
 | `semantic:guardrail` | a protected setting changed | confidence capped below 0.8, so `needs-review` |
 | `semantic:conflict` | a `feat:`, `fix:` or `perf:` commit whose changes are formatting only | confidence capped at 0.7, so `needs-review` |
+| `release-mechanics` | only a version bump, derived activation events or reordered menus in `package.json`, the package's version in `package-lock.json`, changelogs and tests | kind `internal`, SemVer `none` |
+
+### The public surface
+
+A possible API break is a change a caller can see. Each symbol the review names gets a
+**visibility**, read from its definition's line in the source:
+
+| Visibility | What | API break? |
+|---|---|---|
+| `exported` | `export`ed (TypeScript/JavaScript, also via `export { … }` or `export default`), `pub` (Rust), a capitalised name (Go) | yes |
+| `public` | a public member of an exported class; a top-level Python name (unless `__all__` leaves it out); a Rust trait method | yes |
+| `private` | a `private`, `protected` or `#` member, a member of a class that isn't exported, a Python `_name` member | no |
+| `local` | a local variable or parameter | no |
+| `internal` | a module-level name that isn't exported; `pub(crate)` | no |
+| `data` | a Markdown heading, or a JSON, YAML or TOML key | no |
+| (unknown) | other languages | yes, as before |
+
+On top of that, the repository decides what its API is:
+
+- **A VS Code extension** (a root `package.json` with `engines.vscode`) exports nothing to
+  callers. Its code is not an API; its manifest is. Removing or renaming a contributed
+  **command**, **setting** or **view** id is reported as a possible break (`Renamed
+  `demo.run` to `demo.start` (possible breaking change)`). Regrouping
+  `contributes.configuration` into sections, or adding ids, is not.
+- **`public_api`** in `verlato.json`: `false` for an application with no public API (no code
+  symbol is ever a break), `true` to treat an extension's exported code as API too.
+
+Symbols that are not API are kept in the evidence (`non_api_symbols` in the semantic block) and
+left out of the release-note sentence.
 
 ## What models see
 
