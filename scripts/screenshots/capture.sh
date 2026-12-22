@@ -26,7 +26,7 @@ repo="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent")"
 # Reviewer decisions, so the views show accepted, edited and hidden items.
 cd "$repo"
 item() { verlato draft json --base v1.0.0 | python3 -c "import json,sys; print([i['id'] for s in json.load(sys.stdin)['sections'] for i in s['items'] if i['title'].startswith(sys.argv[1])][0])" "$1"; }
-verlato draft review --base v1.0.0 --id "$(item 'Merge pull request #12')" --status accepted --reviewer demo-dev \
+verlato draft review --base v1.0.0 --id "$(item 'Export the board as CSV')" --status accepted --reviewer demo-dev \
   --summary "Export a board as CSV with export_csv(board), including a header row and each task's tags." >/dev/null
 verlato draft review --base v1.0.0 --id "$(item 'docs:')" --status accepted --reviewer demo-dev \
   --summary "Documented CSV export in the README." >/dev/null
