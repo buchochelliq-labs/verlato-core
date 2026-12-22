@@ -215,7 +215,18 @@ impl Context {
             "Collecting commits",
             json!({"detail": format!("{base}..{head}")}),
         );
-        let mut commits = self.git().collect_commits(base, head)?;
+        // A base tag on a squash-merged release is not on head's first-parent history; start
+        // from the commit with its tree instead (see `Git::resolve_base`).
+        let resolved = self.git().resolve_base(base, head)?;
+        if let Some(note) = &resolved.note {
+            eprintln!("verlato: {note}");
+            trace_progress(
+                "resolving_range",
+                "Resolved the range base",
+                json!({"detail": note}),
+            );
+        }
+        let mut commits = self.git().collect_commits(&resolved.base, head)?;
         if let Some(engine) = self.semantic_engine()? {
             let progress = |current: usize, total: usize, sha: &str| {
                 trace_progress(

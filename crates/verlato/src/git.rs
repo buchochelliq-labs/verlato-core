@@ -97,6 +97,71 @@ impl Git {
         Ok(parse_changed_files_by_commit(&self.run(&args)?))
     }
 
+    /// The base a release-note range should really start from.
+    ///
+    /// A release is often cut by squash-merging a release branch into `main` and tagging the
+    /// squash commit. The tag is then not on the release branch's first-parent history, so the
+    /// first-parent walk of `tag..head` runs past it and lists every change the tag already
+    /// shipped. When `base` is not on `head`'s first-parent line, the newest first-parent commit
+    /// of the range whose tree is exactly `base`'s tree is the same release, and the range starts
+    /// there instead. Without such a commit, a base that is not an ancestor of `head` at all is
+    /// kept but reported, with the number of first-parent commits the range holds.
+    pub fn resolve_base(&self, base: &str, head: &str) -> Result<BaseResolution> {
+        let unchanged = |note: Option<String>| BaseResolution {
+            base: base.to_owned(),
+            note,
+        };
+        let base_sha = self.run(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
+        let base_sha = base_sha.trim();
+        let log = self.run(&[
+            "log",
+            "--first-parent",
+            "--format=%H %T %P",
+            &format!("{base}..{head}"),
+        ])?;
+        let range: Vec<(&str, &str, Option<&str>)> = log
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?, fields.next()?, fields.next()))
+            })
+            .collect();
+        let Some(oldest) = range.last() else {
+            return Ok(unchanged(None));
+        };
+        if oldest.2 == Some(base_sha) {
+            // The walk ends at the base: it is on head's first-parent line.
+            return Ok(unchanged(None));
+        }
+        let base_tree = self.run(&["rev-parse", &format!("{base_sha}^{{tree}}")])?;
+        if let Some((sha, _, _)) = range.iter().find(|(_, tree, _)| *tree == base_tree.trim()) {
+            let short: String = sha.chars().take(7).collect();
+            return Ok(BaseResolution {
+                base: (*sha).to_owned(),
+                note: Some(format!(
+                    "{base} is not on {head}'s first-parent history; using {short}, which has \
+                     the same tree as {base}, as the base."
+                )),
+            });
+        }
+        let ancestor = Command::new("git")
+            .args(["merge-base", "--is-ancestor", base_sha, head])
+            .current_dir(&self.repo)
+            .stdin(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true);
+        if ancestor {
+            return Ok(unchanged(None));
+        }
+        Ok(unchanged(Some(format!(
+            "warning: {base} is not an ancestor of {head}, and no commit on {head}'s first-parent \
+             history has its tree; the range holds {} first-parent commit(s), some of which may \
+             already have shipped in {base}.",
+            range.len()
+        ))))
+    }
+
     pub fn latest_tag(&self, head: &str) -> Option<String> {
         self.run(&["describe", "--tags", "--abbrev=0", head])
             .ok()
@@ -147,6 +212,13 @@ impl Git {
             .map_err(|_| anyhow::anyhow!("git cat-file writer panicked"))??;
         parse_cat_file_batch(&output.stdout, specs.len())
     }
+}
+
+/// The base [`Git::resolve_base`] chose, and what to tell the user about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseResolution {
+    pub base: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -688,6 +760,148 @@ mod tests {
                 new_path: "new.py".into()
             }
         );
+    }
+
+    /// A throwaway repository with a fixed identity, isolated from the host's git config.
+    struct Repo {
+        dir: tempfile::TempDir,
+    }
+
+    impl Repo {
+        fn new() -> Self {
+            let repo = Repo {
+                dir: tempfile::tempdir().unwrap(),
+            };
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(self.dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+
+        fn commit(&self, message: &str, path: &str, content: &str) -> String {
+            std::fs::write(self.dir.path().join(path), content).unwrap();
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", message]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        /// Merge `branch` into the current branch with a merge commit.
+        fn merge(&self, branch: &str, message: &str) -> String {
+            self.git(&["merge", "-q", "--no-ff", "-m", message, branch]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn api(&self) -> Git {
+            Git::new(self.dir.path())
+        }
+    }
+
+    /// main ── v1 (squash of release) ─────────────────── merge main into release
+    /// release: a ── b (tree == v1) ── c ── d ─────────────┘── e
+    fn squash_released() -> (Repo, String) {
+        let repo = Repo::new();
+        repo.commit("init", "a.txt", "0");
+        repo.git(&["checkout", "-q", "-b", "release"]);
+        repo.commit("Merge pull request #1 from o/one", "a.txt", "1");
+        let shipped = repo.commit("Merge pull request #2 from o/two", "b.txt", "2");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--squash", "release"]);
+        repo.git(&["commit", "-q", "-m", "Release 1 (#3)"]);
+        repo.git(&["tag", "v1"]);
+        repo.git(&["checkout", "-q", "release"]);
+        repo.commit("Merge pull request #4 from o/four", "c.txt", "4");
+        // Merging main back makes v1 an ancestor, through a second parent only.
+        repo.merge("main", "Merge branch 'main' into release");
+        repo.commit("Merge pull request #5 from o/five", "d.txt", "5");
+        (repo, shipped)
+    }
+
+    #[test]
+    fn squash_released_tag_resolves_to_the_commit_with_its_tree() {
+        let (repo, shipped) = squash_released();
+        let git = repo.api();
+        let resolved = git.resolve_base("v1", "HEAD").unwrap();
+        assert_eq!(resolved.base, shipped);
+        let note = resolved.note.unwrap();
+        assert!(
+            note.contains("v1 is not on HEAD's first-parent history"),
+            "{note}"
+        );
+        assert!(note.contains(&shipped[..7]), "{note}");
+        let subjects: Vec<String> = git
+            .collect_commits(&resolved.base, "HEAD")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.message)
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                "Merge pull request #4 from o/four",
+                "Merge branch 'main' into release",
+                "Merge pull request #5 from o/five"
+            ]
+        );
+        // Without the resolution the shipped PRs come back.
+        assert_eq!(git.collect_commits("v1", "HEAD").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn first_parent_bases_are_kept_quietly() {
+        let repo = Repo::new();
+        repo.commit("init", "a.txt", "0");
+        repo.git(&["tag", "v1"]);
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.commit("feature work", "b.txt", "1");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.merge("feature", "Merge pull request #2 from o/feature");
+        let git = repo.api();
+        let resolved = git.resolve_base("v1", "HEAD").unwrap();
+        assert_eq!(resolved.base, "v1");
+        assert_eq!(resolved.note, None);
+        // An empty range is fine too.
+        assert_eq!(git.resolve_base("HEAD", "HEAD").unwrap().note, None);
+        // The base branch merged into a feature branch: the base is an ancestor through a
+        // second parent, the range is right, and nothing is said.
+        repo.git(&["checkout", "-q", "-b", "topic", "v1"]);
+        repo.commit("topic work", "c.txt", "2");
+        repo.merge("main", "Merge branch 'main' into topic");
+        let resolved = git.resolve_base("main", "topic").unwrap();
+        assert_eq!((resolved.base.as_str(), resolved.note), ("main", None));
+    }
+
+    #[test]
+    fn unrelated_bases_are_kept_with_a_warning() {
+        let repo = Repo::new();
+        repo.commit("init", "a.txt", "0");
+        repo.git(&["checkout", "-q", "-b", "other"]);
+        repo.commit("elsewhere", "b.txt", "1");
+        repo.git(&["tag", "v1"]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.commit("one", "c.txt", "2");
+        repo.commit("two", "d.txt", "3");
+        let resolved = repo.api().resolve_base("v1", "main").unwrap();
+        assert_eq!(resolved.base, "v1");
+        let note = resolved.note.unwrap();
+        assert!(
+            note.starts_with("warning: v1 is not an ancestor of main"),
+            "{note}"
+        );
+        assert!(note.contains("2 first-parent commit(s)"), "{note}");
     }
 
     #[test]
