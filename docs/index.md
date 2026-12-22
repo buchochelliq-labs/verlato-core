@@ -15,6 +15,13 @@ classes were added, removed, renamed or re-signatured. A commit called `wip` tha
 public function is flagged for review as a possible breaking change; a `feat:` commit that
 only reformats code is flagged as a contradiction.
 
+!!! tip "New in 0.2"
+
+    Release-note sentences without a model, a redesigned VS Code view, your own changelog
+    sections and hand-written fragments, and one native program that is about three times
+    faster than the old Python one. See [What's new in Verlato 0.2](whats-new.md) for
+    before-and-after examples.
+
 !!! note "Powered by IntentumDiff and your agent"
 
     [IntentumDiff](https://github.com/buchochelliq-labs/intentumdiff-core)

@@ -50,9 +50,12 @@ markdown_extensions:
   - pymdownx.superfences
   - pymdownx.highlight
   - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
 
 nav:
   - Home: index.md
+  - What's new in 0.2: whats-new.md
   - Getting started: getting-started.md
   - User guide:
       - guide/index.md
