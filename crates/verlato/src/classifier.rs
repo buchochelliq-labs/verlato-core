@@ -150,19 +150,37 @@ pub fn classify(
         }
         d.confidence = d.confidence.max(0.78);
         commit_signals.push(format!("label:{kind}"));
+    } else if let Some((kind, signal)) = pr_intent(pr) {
+        // What the PR says it is (its branch, title or description), when no Conventional
+        // Commit or label does. The semantic diff knows what kind of code changed; whether
+        // that change is a fix is intent.
+        d.kind = kind.into();
+        d.semver = semver_for_kind(kind).into();
+        if ["documentation", "tests", "build", "internal"].contains(&kind) {
+            d.audience = "internal".into();
+        }
+        d.confidence = d.confidence.max(if signal.starts_with("branch:") {
+            0.8
+        } else {
+            0.75
+        });
+        commit_signals.push(signal);
     } else if let Some(kind) = kind_from_statuses(&diff) {
         d.kind = kind.into();
         d.semver = semver_for_kind(kind).into();
     }
 
     let mut semantic_decided = false;
+    let intent_kind = label_kind
+        .clone()
+        .or_else(|| pr_intent(pr).map(|(kind, _)| kind.to_owned()));
     if let Some(semantic) = semantic {
         semantic_decided = apply_semantic_evidence(
             semantic,
             &mut d,
             &mut commit_signals,
             parsed.first().map(|p| p.kind.as_str()),
-            label_kind.as_deref(),
+            intent_kind.as_deref(),
         );
     }
 
@@ -406,6 +424,68 @@ fn apply_semantic_evidence(
     decided
 }
 
+/// Branch prefixes and the change kind they declare (`fix/virtual-workspaces`).
+const BRANCH_KINDS: &[(&str, &str)] = &[
+    ("fix", "fixed"),
+    ("fixes", "fixed"),
+    ("bugfix", "fixed"),
+    ("bug", "fixed"),
+    ("hotfix", "fixed"),
+    ("feat", "added"),
+    ("feature", "added"),
+    ("features", "added"),
+    ("perf", "performance"),
+    ("refactor", "refactoring"),
+    ("docs", "documentation"),
+    ("doc", "documentation"),
+    ("test", "tests"),
+    ("tests", "tests"),
+    ("build", "build"),
+    ("ci", "build"),
+    ("chore", "internal"),
+    ("security", "security"),
+];
+
+fn fix_title() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(fix|fixes|fixed|bugfix|hotfix)\b|\b(works again|no longer (crash(es)?|fails?|throws?|hangs?))\b")
+            .unwrap()
+    })
+}
+
+fn fix_description() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(works again|no longer (crash|fail|throw|error|hang)s?|fix(es|ed)? (a |the )?(bug|crash|regression))\b")
+            .unwrap()
+    })
+}
+
+/// The kind a PR declares without a Conventional Commit or label, with its signal: its branch
+/// prefix (`fix/…` → fixed, `feat/…` → added, `chore/…` → internal, ...), else a fix stated in
+/// its title (`Fix …`, "works again", "no longer crashes") or in the first paragraph of its
+/// description.
+fn pr_intent(pr: Option<&crate::models::PullRequest>) -> Option<(&'static str, String)> {
+    let pr = pr?;
+    let prefix = pr
+        .head_ref
+        .split_once('/')
+        .map(|(prefix, _)| prefix.to_lowercase());
+    if let Some(prefix) = prefix {
+        if let Some((_, kind)) = BRANCH_KINDS.iter().find(|(p, _)| *p == prefix) {
+            return Some((kind, format!("branch:{prefix}")));
+        }
+    }
+    if fix_title().is_match(pr.title.trim()) {
+        return Some(("fixed", "title:fix".into()));
+    }
+    let first_paragraph = pr.body.trim().split("\n\n").next().unwrap_or("");
+    fix_description()
+        .is_match(first_paragraph)
+        .then(|| ("fixed", "description:fix".into()))
+}
+
 fn classify_area(labels: &[String], diff: &DiffEvidence) -> String {
     if let Some(area) = labels.iter().find_map(|l| label_area(l.trim())) {
         return area.into();
@@ -529,4 +609,121 @@ fn diff_summary(diff: &DiffEvidence, group: &ChangeGroup) -> Map<String, Value> 
             .unwrap_or(Value::Null),
     );
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ChangedFile, PullRequest};
+
+    fn group(subject: &str, branch: &str, title: &str, body: &str, labels: &[&str]) -> ChangeGroup {
+        let files = vec![ChangedFile {
+            path: "src/extension.ts".into(),
+            status: "modified".into(),
+            patch: String::new(),
+        }];
+        ChangeGroup {
+            pr: Some(PullRequest {
+                number: 181,
+                title: title.into(),
+                body: body.into(),
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+                files: files.clone(),
+                head_ref: branch.into(),
+                subject: subject.into(),
+                ..PullRequest::default()
+            }),
+            commits: vec![Commit {
+                sha: "a".repeat(40),
+                message: subject.into(),
+                files: files.clone(),
+                ..Commit::default()
+            }],
+            files,
+            grouping_reason: "Grouped by PR #181.".into(),
+        }
+    }
+
+    fn kind_of(group: &ChangeGroup) -> (String, Vec<String>) {
+        let item = classify(group, "v1", "HEAD", None, crate::prose::SummaryStyle::Prose);
+        (item.classification.kind, item.evidence.commit_signals)
+    }
+
+    const MERGE: &str = "Merge pull request #181 from o/x";
+
+    #[test]
+    fn branch_prefixes_declare_the_kind() {
+        for (branch, kind, signal) in [
+            ("fix/visible-change-types", "fixed", "branch:fix"),
+            ("hotfix/crash", "fixed", "branch:hotfix"),
+            ("feat/engine-install-guidance", "added", "branch:feat"),
+            ("chore/activation-events", "internal", "branch:chore"),
+            ("docs/global-diff-defaults", "documentation", "branch:docs"),
+        ] {
+            let (found, signals) = kind_of(&group(MERGE, branch, "Do a thing", "", &[]));
+            assert_eq!(found, kind, "{branch}");
+            assert!(
+                signals.contains(&signal.to_owned()),
+                "{branch}: {signals:?}"
+            );
+        }
+        // A branch with no kind prefix says nothing.
+        assert_eq!(
+            kind_of(&group(
+                MERGE,
+                "claude/ux-settings-rename",
+                "Do a thing",
+                "",
+                &[]
+            ))
+            .0,
+            "changed"
+        );
+        let item = classify(
+            &group(MERGE, "chore/activation-events", "Do a thing", "", &[]),
+            "v1",
+            "HEAD",
+            None,
+            crate::prose::SummaryStyle::Prose,
+        );
+        assert_eq!(item.classification.audience, "internal");
+        assert_eq!(item.classification.semver, "none");
+    }
+
+    #[test]
+    fn titles_and_descriptions_can_state_a_fix() {
+        let fixed = |title: &str, body: &str| kind_of(&group(MERGE, "", title, body, &[])).0;
+        assert_eq!(fixed("Fix Configure Visible Change Types", ""), "fixed");
+        assert_eq!(fixed("Image diffs work again", ""), "changed");
+        assert_eq!(
+            fixed("Configure Visible Change Types works again", ""),
+            "fixed"
+        );
+        assert_eq!(fixed("Panel no longer crashes on empty repos", ""), "fixed");
+        assert_eq!(
+            fixed(
+                "Register movedCode",
+                "Configure Visible Change Types works again. It failed with an error.\n\nMore."
+            ),
+            "fixed"
+        );
+        // Words that only look like fixes.
+        assert_eq!(fixed("Add crash reporting", ""), "changed");
+        assert_eq!(fixed("Prefix the settings", ""), "changed");
+        // Only the description's first paragraph counts.
+        assert_eq!(
+            fixed("Tidy panel", "Tidies the panel.\n\nWorks again now."),
+            "changed"
+        );
+    }
+
+    #[test]
+    fn conventional_commits_and_labels_outrank_the_branch() {
+        let squash = "feat: engine install guidance (#181)";
+        assert_eq!(kind_of(&group(squash, "fix/x", squash, "", &[])).0, "added");
+        assert_eq!(
+            kind_of(&group(MERGE, "fix/x", "Do a thing", "", &["feature"])).0,
+            "added"
+        );
+    }
 }
