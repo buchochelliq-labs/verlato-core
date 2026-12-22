@@ -26,6 +26,9 @@ which is echoed back. A response has `ok` and either `result` or `error` (`code`
 unknown method or missing parameter), `handler_error` (the command failed), and typed codes
 from the pipeline. Parameter names also accept camelCase (`includeConfidence`).
 
+A `base` of `"(root)"` starts the range at the beginning of history, for a first release (the
+CLI's `--from-root`).
+
 ### Methods
 
 | Method | Params | Result |

@@ -882,30 +882,37 @@ impl Context {
         head: &str,
         from_latest_tag: bool,
         from_latest_published: bool,
+        from_root: bool,
+        or_root: bool,
     ) -> Result<(String, String)> {
         if let Some(base) = base {
             return Ok((base.into(), head.into()));
         }
-        match (from_latest_tag, from_latest_published) {
-            (true, true) => {
-                bail!("Choose only one marker mode: --from-latest-tag or --from-latest-published")
-            }
-            (false, false) => bail!(
-                "Provide --base or one marker mode: --from-latest-tag / --from-latest-published"
+        let root = crate::git::ROOT_BASE;
+        match (from_latest_tag, from_latest_published, from_root) {
+            (false, false, true) => Ok((root.into(), head.into())),
+            (false, false, false) => bail!(
+                "Provide --base or one marker mode: --from-latest-tag / --from-latest-published / --from-root"
             ),
-            (true, false) => {
-                let tag = self
-                    .git()
-                    .latest_tag(head)
-                    .ok_or_else(|| anyhow!("No reachable tag found from {head}"))?;
-                Ok((tag, head.into()))
+            (true, false, false) => match self.git().latest_tag(head) {
+                Some(tag) => Ok((tag, head.into())),
+                None if or_root => Ok((root.into(), head.into())),
+                None => bail!(
+                    "No reachable tag found from {head}. For a first release, use --from-root, or \
+                     --from-latest-tag --or-root to fall back to the start of history."
+                ),
+            },
+            (false, true, false) => {
+                let marker = self.latest_published_version()?;
+                match marker {
+                    Some(marker) => Ok((marker, head.into())),
+                    None if or_root => Ok((root.into(), head.into())),
+                    None => bail!("No published release marker found in state"),
+                }
             }
-            (false, true) => {
-                let marker = self
-                    .latest_published_version()?
-                    .ok_or_else(|| anyhow!("No published release marker found in state"))?;
-                Ok((marker, head.into()))
-            }
+            _ => bail!(
+                "Choose only one marker mode: --from-latest-tag, --from-latest-published or --from-root"
+            ),
         }
     }
 }

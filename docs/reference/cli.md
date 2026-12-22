@@ -58,6 +58,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -90,6 +94,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -122,6 +130,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -215,6 +227,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -255,6 +271,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -293,6 +313,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -335,6 +359,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --id <ID>
           The draft item ID (`ci_...`)
       --status <STATUS>
@@ -375,6 +403,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --id <ID>
           The draft item to suggest a summary for
       --all-visible
@@ -439,6 +471,10 @@ Options:
           Use the latest tag reachable from --head as the base
       --from-latest-published
           Use the most recent release recorded with `state mark-published` as the base
+      --from-root
+          Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root
+          With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
       --id <ID>
           The draft item ID (`ci_...`)
       --tone <TONE>

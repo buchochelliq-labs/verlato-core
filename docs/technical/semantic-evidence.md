@@ -20,13 +20,17 @@ For each commit, Verlato keeps a **digest**:
   `intentumdiff.yaml`;
 - **unreviewed files**, with the engine's reason (they are reported, never silently dropped).
   Each has a kind: `no_parser`, `parse_error` (the parser could not read a side, usually
-  incomplete or invalid syntax), `too_large`, `incomplete`, `pipeline_error` or `root-commit`; see
+  incomplete or invalid syntax), `too_large`, `incomplete` or `pipeline_error`; see
   [Troubleshooting](../guide/troubleshooting.md#a-file-is-not-semantically-reviewed).
 
 Only structure and definition names are kept: no source bodies, literal values or
 IntentumDiff's raw change descriptions. Digests are cached per commit in
 `.verlato_semantic_cache.json` (commits are immutable, so later runs only review new
-commits). Files the engine cannot parse fall back to path and status evidence.
+commits). The cache key holds the commit range, the engine version, the review options and a
+fingerprint of the parser bundle (SHA-256 over `parser_manifest.json` and every `.wasm`), so
+adding or upgrading a parser re-reviews the commits it affects instead of serving reviews made
+with the old one. The root commit is reviewed against the empty tree, so the files it holds are
+additions. Files the engine cannot parse fall back to path and status evidence.
 
 ## Verdicts
 

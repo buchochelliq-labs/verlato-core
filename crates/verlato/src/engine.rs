@@ -248,18 +248,14 @@ impl Engine {
     pub fn review_commit(&self, commit: &Commit) -> CommitSemantics {
         let mut digest =
             CommitSemantics::new(&commit.sha, commit.parent_sha.as_deref(), &engine_version());
-        let Some(parent) = commit.parent_sha.as_deref() else {
-            // The root commit has no parent revision to compare against; report rather than guess.
-            digest.unreviewed = commit
-                .files
-                .iter()
-                .map(|f| UnreviewedFile {
-                    path: f.path.clone(),
-                    kind: "root-commit".into(),
-                    reason: "Root commit: no parent revision to diff against.".into(),
-                })
-                .collect();
-            return digest;
+        // The root commit is compared with the empty tree: every file it holds is an addition.
+        let empty_tree;
+        let parent = match commit.parent_sha.as_deref() {
+            Some(parent) => parent,
+            None => {
+                empty_tree = self.git.empty_tree();
+                empty_tree.as_str()
+            }
         };
         match self.review_range(parent, &commit.sha) {
             Ok(review) => {

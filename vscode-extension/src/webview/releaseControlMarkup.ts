@@ -17,6 +17,9 @@ import type {
 import { controlScript } from "./controlScript";
 import { viewStyles } from "./viewStyles";
 
+/** The base of a range from the start of history (Verlato's `--from-root`; the root commit included). */
+export const ROOT_BASE = "(root)";
+
 /** "verlato": Verlato's own palette (the default). "editor": follow the VS Code colour theme. */
 export type ViewAppearance = "verlato" | "editor";
 
@@ -361,13 +364,12 @@ function renderRangeForm(state: ReleaseControlRenderState, actionLabel: string):
   const version = state.range.version ?? "Unreleased";
   const suggestion = !version.trim() || version === "Unreleased" ? suggestNextVersion(state.range.base, state.document) : undefined;
   const noTags = Boolean(state.overview) && !(state.overview?.tags.length);
-  const firstCommit = state.overview?.commits[state.overview.commits.length - 1]?.sha;
   const baseHint = !noTags
     ? ""
     : state.range.base === "HEAD~10"
-      ? `<span class="field-hint">This repository has no tags yet, so the draft starts 10 commits back. Pick the commit of your last release for an exact range.</span>`
-      : state.range.base === firstCommit
-        ? `<span class="field-hint">This repository has no tags yet, so the draft covers everything after its first commit.</span>`
+      ? `<span class="field-hint">This repository has no tags yet, so the draft starts 10 commits back. Pick the commit of your last release, or the start of history, for an exact range.</span>`
+      : state.range.base === ROOT_BASE
+        ? `<span class="field-hint">This repository has no tags yet, so the draft covers its whole history, first commit included.</span>`
         : "";
   const versionHint = suggestion
     ? `<span class="version-suggestion">Suggested: <button class="link" data-action="useVersion" data-version="${escapeHtml(suggestion.version)}">${escapeHtml(suggestion.version)}</button> because ${escapeHtml(suggestion.reason)}.</span>`
@@ -1208,6 +1210,9 @@ function releaseRefOptions(
     prsByNumber,
   );
   if (slot === "base") {
+    if (!overview.tags.length) {
+      options.push({ value: ROOT_BASE, label: "Start of history", group: "First release", relatedRefs: [ROOT_BASE] });
+    }
     options.push(...overview.tags.map((tag) => ({
       value: tag.name,
       label: tag.name,

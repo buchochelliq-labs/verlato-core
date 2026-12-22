@@ -15,6 +15,19 @@ use crate::vocab::subject;
 
 const COMMIT_PATCH_MARKER: &str = "__VERLATO_COMMIT_PATCH__";
 
+/// The base of a range that starts at the beginning of history (`--from-root`): the range holds
+/// every first-parent commit up to its head, and the root commit is reviewed against the empty
+/// tree, so its files are additions. Items record it as their `base_ref`.
+pub const ROOT_BASE: &str = "(root)";
+
+/// The empty tree's object id in a SHA-1 repository.
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Whether `base` asks for a range from the start of history.
+pub fn is_root_base(base: &str) -> bool {
+    base.trim() == ROOT_BASE
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     pub repo: PathBuf,
@@ -43,8 +56,13 @@ impl Git {
     }
 
     /// First-parent commits in `base..head`, oldest first, with changed files and patches.
+    /// With the [`ROOT_BASE`] base, every first-parent commit up to `head`, the root included.
     pub fn collect_commits(&self, base: &str, head: &str) -> Result<Vec<Commit>> {
-        let range = format!("{base}..{head}");
+        let range = if is_root_base(base) {
+            head.to_owned()
+        } else {
+            format!("{base}..{head}")
+        };
         // Fields are NUL-separated and records end in a record separator, because bodies span
         // lines and may hold tabs.
         let log = self.run(&[
@@ -117,6 +135,9 @@ impl Git {
             base: base.to_owned(),
             note,
         };
+        if is_root_base(base) {
+            return Ok(unchanged(None));
+        }
         let base_sha = self.run(&["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
         let base_sha = base_sha.trim();
         let log = self.run(&[
@@ -166,6 +187,15 @@ impl Git {
              already have shipped in {base}.",
             range.len()
         ))))
+    }
+
+    /// The empty tree of this repository's object format: what a root commit is compared with.
+    pub fn empty_tree(&self) -> String {
+        self.run(&["hash-object", "-t", "tree", "/dev/null"])
+            .map(|sha| sha.trim().to_owned())
+            .ok()
+            .filter(|sha| !sha.is_empty())
+            .unwrap_or_else(|| EMPTY_TREE_SHA1.to_owned())
     }
 
     pub fn latest_tag(&self, head: &str) -> Option<String> {
@@ -879,6 +909,28 @@ mod tests {
         );
         // Without the resolution the shipped PRs come back.
         assert_eq!(git.collect_commits("v1", "HEAD").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_root_range_holds_every_commit_including_the_root() {
+        // #26: a first release has no tag; the range starts at the beginning of history.
+        let repo = Repo::new();
+        repo.commit("Initial model", "model.txt", "0");
+        repo.commit("Add a field", "model.txt", "1");
+        let git = repo.api();
+        assert_eq!(git.resolve_base(ROOT_BASE, "HEAD").unwrap().note, None);
+        let commits = git.collect_commits(ROOT_BASE, "HEAD").unwrap();
+        let subjects: Vec<&str> = commits.iter().map(|c| c.message.as_str()).collect();
+        assert_eq!(subjects, ["Initial model", "Add a field"]);
+        // The root commit has no parent, and its file is an addition.
+        assert_eq!(commits[0].parent_sha, None);
+        assert_eq!(commits[0].files[0].path, "model.txt");
+        assert_eq!(commits[0].files[0].status, "added");
+        // A base that is the root commit leaves it out, as an exclusive base does.
+        let root_sha = commits[0].sha.clone();
+        assert_eq!(git.collect_commits(&root_sha, "HEAD").unwrap().len(), 1);
+        assert!(git.latest_tag("HEAD").is_none());
+        assert_eq!(git.empty_tree().len(), 40);
     }
 
     #[test]
