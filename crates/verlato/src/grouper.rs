@@ -12,7 +12,19 @@ use crate::vocab::infer_area;
 
 const USER_FACING_AREAS: &[&str] = &["api", "frontend", "backend", "infra", "general"];
 
+/// One changeset per PR (split only by the authored Conventional Commit scopes of its commits),
+/// plus groups of non-PR commits.
 pub fn group(commits: &[Commit], prs_by_commit: &HashMap<String, PullRequest>) -> Vec<ChangeGroup> {
+    group_with(commits, prs_by_commit, false)
+}
+
+/// [`group`], optionally splitting a PR into one changeset per user-facing area it touches
+/// (`split_prs_by_area`, the behaviour before 0.2.0-beta.3).
+pub fn group_with(
+    commits: &[Commit],
+    prs_by_commit: &HashMap<String, PullRequest>,
+    split_by_area: bool,
+) -> Vec<ChangeGroup> {
     let mut grouped: IndexMap<i64, Vec<Commit>> = IndexMap::new();
     let mut no_pr: Vec<Commit> = Vec::new();
     for commit in commits {
@@ -24,7 +36,7 @@ pub fn group(commits: &[Commit], prs_by_commit: &HashMap<String, PullRequest>) -
     let mut results = Vec::new();
     for (_, pr_commits) in grouped {
         let pr = prs_by_commit[&pr_commits[0].sha].clone();
-        results.extend(split_pr_group(pr, pr_commits));
+        results.extend(split_pr_group(pr, pr_commits, split_by_area));
     }
     results.extend(group_non_pr_commits(no_pr));
     results
@@ -124,7 +136,7 @@ fn group_non_pr_commits(commits: Vec<Commit>) -> Vec<ChangeGroup> {
     groups
 }
 
-fn split_pr_group(pr: PullRequest, commits: Vec<Commit>) -> Vec<ChangeGroup> {
+fn split_pr_group(pr: PullRequest, commits: Vec<Commit>, split_by_area: bool) -> Vec<ChangeGroup> {
     if let Some(scoped) = split_pr_group_by_scope(&pr, &commits) {
         return scoped;
     }
@@ -138,7 +150,7 @@ fn split_pr_group(pr: PullRequest, commits: Vec<Commit>) -> Vec<ChangeGroup> {
             grouping_reason: reason,
         }]
     };
-    if pr.files.is_empty() {
+    if pr.files.is_empty() || !split_by_area {
         return whole(pr, commits, files);
     }
     let mut areas: Vec<&str> = Vec::new();
@@ -170,6 +182,7 @@ fn split_pr_group(pr: PullRequest, commits: Vec<Commit>) -> Vec<ChangeGroup> {
             .collect();
         let area_pr = PullRequest {
             title: format!("{} [{area}]", pr.title),
+            subject: suffixed(&pr.subject, area),
             files: area_files,
             ..pr.clone()
         };
@@ -220,6 +233,7 @@ fn split_pr_group_by_scope(pr: &PullRequest, commits: &[Commit]) -> Option<Vec<C
                 let files = commit_files(&scope_commits);
                 let scope_pr = PullRequest {
                     title: format!("{} [{scope}]", pr.title),
+                    subject: suffixed(&pr.subject, &scope),
                     files: files.clone(),
                     ..pr.clone()
                 };
@@ -241,6 +255,15 @@ fn split_pr_group_by_scope(pr: &PullRequest, commits: &[Commit]) -> Option<Vec<C
             })
             .collect(),
     )
+}
+
+/// The subject of one part of a split PR, as its title is suffixed.
+fn suffixed(subject: &str, part: &str) -> String {
+    if subject.is_empty() {
+        String::new()
+    } else {
+        format!("{subject} [{part}]")
+    }
 }
 
 /// Union of commit files in first-seen order, concatenating distinct patches.
@@ -329,12 +352,30 @@ mod tests {
     }
 
     #[test]
+    fn one_changeset_per_pr() {
+        // A PR across areas is one changeset (the release-note unit), whatever it touches.
+        let commits = vec![commit(
+            "a",
+            "Big (#3)",
+            &["web/a.ts", "server/b.py", "README.md"],
+        )];
+        let prs =
+            crate::git::map_commits_to_prs(&crate::git::PrAdapter::StandardGit, &commits).unwrap();
+        let groups = group(&commits, &prs);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].pr.as_ref().unwrap().title, "Big (#3)");
+        assert_eq!(groups[0].files.len(), 3);
+        assert_eq!(groups[0].grouping_reason, "Grouped by PR #3.");
+    }
+
+    #[test]
     fn pr_area_split() {
         let commits = vec![commit("a", "Big (#3)", &["web/a.ts", "server/b.py"])];
         let prs =
             crate::git::map_commits_to_prs(&crate::git::PrAdapter::StandardGit, &commits).unwrap();
-        let groups = group(&commits, &prs);
+        let groups = group_with(&commits, &prs, true);
         assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].pr.as_ref().unwrap().subject, "Big (#3) [backend]");
         assert_eq!(groups[0].pr.as_ref().unwrap().title, "Big (#3) [backend]");
         assert_eq!(groups[1].pr.as_ref().unwrap().title, "Big (#3) [frontend]");
     }

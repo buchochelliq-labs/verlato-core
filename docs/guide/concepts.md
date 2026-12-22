@@ -26,7 +26,10 @@ commits ──► changesets ──► change items ──► draft ──► CH
    [Semantic evidence](../technical/semantic-evidence.md)). Reviews are cached per commit in
    `.verlato_semantic_cache.json`, so later runs only review new commits.
 2. **Group.** Commits become **changesets** (also called groups). A merged pull request is
-   one changeset. Commits outside pull requests are grouped when they share a Conventional
+   one changeset, whatever areas it touches. Its areas are facets of its evidence
+   (`files_by_area`), not separate release-note lines (`split_prs_by_area: true` restores the
+   split of earlier versions). A PR is only split when its commits carry different authored
+   Conventional Commit scopes. Commits outside pull requests are grouped when they share a Conventional
    Commit type and scope, or when adjacent commits touch overlapping files; the reason is
    recorded as the item's `grouping_reason`. Which commits belong to which PR comes from
    merge commits (`standard-git`, the default) or, optionally, the GitHub API (see
@@ -71,12 +74,25 @@ title and its semantic evidence (`summary_style: "prose"`, the default):
   review, the changed files ("Updated `src/app.py`.").
 - Breaking changes say so, formatting-only and refactoring-only changes are marked as such,
   and nothing is claimed that the title or the evidence does not say.
+- A pull request's title already says what it does, so its sentence is the title, followed by
+  the first sentence of the PR description when it is known (from the
+  [GitHub API](#pull-request-mapping)). The symbols it added are left to the evidence; a
+  possible breaking change is still named. `Big change across areas (#12)` reads "Big change
+  across areas. Changed the signature of `render` (possible breaking change)."
 
 The rendered notes use the sentence as the entry, followed by the PR: `- Big change across
-areas (frontend). Changed the signature of `render` (possible breaking change) (PR #12).`
+areas. Changed the signature of `render` (possible breaking change) (PR #12).`
 The diagnostic evidence summary ("IntentumDiff semantic review: behavioral changes; 1 file(s)
 reviewed; …") stays in the item's evidence (`evidence_summary` in the draft JSON), where the
-VS Code extension and models read it.
+VS Code extension and models read it. `--include-provenance` adds it to each line, with the
+item's commits, and prints the range once above the sections:
+
+```markdown
+Range: `v1.0.0..HEAD`
+
+### Fixed
+- Stay quiet in folders that aren't git repositories (PR #8). [commit 3f2a9c1; evidence: IntentumDiff semantic review: …]
+```
 
 A model, when configured, writes the summary instead. `summary_style: "evidence"` (or
 `VERLATO_SUMMARY_STYLE=evidence`) restores the earlier behaviour, where the summary *was* the
@@ -117,7 +133,9 @@ Verlato keeps its memory in `.verlato_state.json` at the repository root (change
 
 Items are matched by a **checksum** of their PR, commits, title and area, so re-running a
 scan
-never duplicates them, and review decisions survive later runs. Commands that change state:
+never duplicates them, and review decisions survive later runs. For a PR found from its commit
+subject, the checksum uses that subject, so a title found later (from the GitHub API or the
+merge commit) keeps the item's id. Commands that change state:
 `generate`, `draft review`, `draft suggest` (when applying), `feedback record`,
 `state mark-published` and `state clear-working`. Everything else only reads.
 
@@ -142,7 +160,19 @@ in [`verlato.json`](../reference/configuration.md#targets):
 `VERLATO_PR_ADAPTER` chooses how commits are matched to pull requests:
 
 - `standard-git` (default): from merge commits such as "Merge pull request #12 from ...".
-  Squash-merged PRs are recognised by a trailing `(#12)` in the subject.
+  Squash-merged PRs are recognised by a trailing `(#12)` in the subject. A merge commit's
+  subject is no title, so a merge-commit PR is named, in order, by:
+    1. the GitHub REST API (read-only), which also brings in the PR's body, labels and branch.
+       This needs a token (`GITHUB_TOKEN`, `GH_TOKEN`, or the GitHub CLI's `gh auth token`) and
+       a repository on GitHub (an `origin` on github.com, or `VERLATO_GITHUB_REPO`). Turn it off
+       with `github_lookup: "off"` in `verlato.json` or `VERLATO_GITHUB_LOOKUP=off`. If a
+       lookup fails (offline, no access, rate limit), Verlato says so once and uses local git;
+    2. the merge commit's body, where GitHub writes the PR title for merges made in the web UI;
+    3. the first commit the PR's branch adds that touches the merged changes (commits that
+       carry other PRs, such as a release squash brought in from the base branch, are skipped);
+    4. the branch name, humanised: `fix/virtual-workspaces` becomes "Virtual workspaces".
+
+  The branch (`head_ref`) is taken from the merge subject either way.
 - `github`: the GitHub REST API (read-only), which also brings in PR titles, bodies and
   labels. It needs `VERLATO_GITHUB_REPO=owner/repo` and `GITHUB_TOKEN` (or `GH_TOKEN`);
   without them Verlato falls back to `standard-git`.

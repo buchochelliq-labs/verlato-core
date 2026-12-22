@@ -96,6 +96,22 @@ impl Context {
 
     /// The forge adapter `VERLATO_PR_ADAPTER` selects: a built-in (`standard-git`, `none`,
     /// `github`) or one an extension registered; unknown names use `standard-git`.
+    /// `VERLATO_GITHUB_LOOKUP` > config (`github_lookup`) > `auto`: whether PRs found by local
+    /// git are looked up on GitHub when a token is available (`auto`) or never (`off`).
+    pub fn github_lookup_mode(&self) -> String {
+        std::env::var("VERLATO_GITHUB_LOOKUP")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                self.config
+                    .raw
+                    .get("github_lookup")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "auto".into())
+    }
+
     pub fn pr_adapter(&self) -> Result<PrAdapter> {
         let name = std::env::var("VERLATO_PR_ADAPTER")
             .unwrap_or_else(|_| "standard-git".into())
@@ -233,13 +249,23 @@ impl Context {
             "Mapping commits to PRs",
             json!({"current": count, "total": count, "unit": "commit"}),
         );
-        let prs = map_commits_to_prs(&self.pr_adapter()?, &commits)?;
+        let adapter = self.pr_adapter()?;
+        let mut prs = map_commits_to_prs(&adapter, &commits)?;
+        if matches!(adapter, PrAdapter::StandardGit) {
+            // Merge-commit PRs: a real title instead of "Merge pull request #N from ...".
+            let lookup = if prs.is_empty() {
+                None
+            } else {
+                crate::pulls::Lookup::from_environment(&self.git(), &self.github_lookup_mode())
+            };
+            crate::pulls::name_pull_requests(&self.git(), &commits, &mut prs, lookup.as_ref());
+        }
         trace_progress(
             "grouping_changesets",
             "Grouping changesets",
             json!({"detail": format!("{count} commit(s)"), "current": 0, "total": count, "unit": "commit"}),
         );
-        let groups = grouper::group(&commits, &prs);
+        let groups = grouper::group_with(&commits, &prs, self.config.split_prs_by_area());
         let total = groups.len();
         trace_progress(
             "grouping_changesets",

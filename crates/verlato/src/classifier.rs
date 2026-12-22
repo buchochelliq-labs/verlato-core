@@ -266,6 +266,7 @@ pub fn classify(
             kind: &d.kind,
             semantic,
             files: &files,
+            body: pr.map(|p| p.body.as_str()).unwrap_or(""),
         });
     }
     let source = SourceRef {
@@ -281,7 +282,13 @@ pub fn classify(
         derived_conventional_commits: derived_conventional_commit_payloads(&group.commits),
         diff_summary: diff_summary(&diff, group),
     };
-    let checksum = build_checksum(source.pr_number, &source.commit_shas, &title, &area);
+    // A PR found by local git keys its checksum on the commit subject it was found from, so a
+    // better title (from the GitHub API or the merge commit) leaves review decisions in place.
+    let checksum_title = pr
+        .map(|p| p.subject.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&title);
+    let checksum = build_checksum(source.pr_number, &source.commit_shas, checksum_title, &area);
     ChangeItem {
         id: format!("ci_{}", &checksum[..12]),
         source,

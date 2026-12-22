@@ -106,9 +106,10 @@ _PROSE = {
             "Updated app helpers. Removed `gone` (possible breaking change); added optional parameters to "
             "`greet`; added `fresh`."
         ),
-        "Big change across areas (#12) [backend]": "Big change across areas (backend). Added `handle`.",
-        "Big change across areas (#12) [frontend]": (
-            "Big change across areas (frontend). Changed the signature of `render` (possible breaking change)."
+        # One item per PR. Its title says what it does, so the symbols it added are left to the
+        # evidence; a possible break is still named.
+        "Big change across areas (#12)": (
+            "Big change across areas. Changed the signature of `render` (possible breaking change)."
         ),
         "docs: explain export": "Explained export.",
         "Add more tests": "Added more tests.",
@@ -120,8 +121,7 @@ _PROSE = {
     "git": {
         "feat(api): add export endpoint": "Added export endpoint.",
         "Update app helpers": "Updated app helpers.",
-        "Big change across areas (#12) [backend]": "Big change across areas (backend).",
-        "Big change across areas (#12) [frontend]": "Big change across areas (frontend).",
+        "Big change across areas (#12)": "Big change across areas.",
         "docs: explain export": "Explained export.",
         "Add more tests": "Added more tests.",
         "refactor!: drop legacy greet": "Dropped legacy greet (breaking change).",
@@ -145,7 +145,10 @@ def test_prose_summaries(repo: Path, engine: str):
 
 def test_prose_preview_puts_the_pr_inside_the_sentence(repo: Path):
     preview = _verlato(repo, "intentumdiff", "draft", "preview", "--base", "v1.0.0", "--version", "v1.1.0")
-    assert "- Big change across areas (backend). Added `handle` (PR #12).\n" in preview
+    assert (
+        "- Big change across areas. Changed the signature of `render` (possible breaking change) (PR #12).\n"
+        in preview
+    )
     assert "- Dropped legacy greet (breaking change).\n" in preview
     assert "IntentumDiff semantic review" not in preview
 

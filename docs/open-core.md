@@ -16,7 +16,7 @@ coverage of more forges, governance, analytics and multi-user operation are paid
 | CLI, VS Code extension, MCP server, IntentumDiff semantic evidence | **GitHub App / CI bot:** draft notes on PRs and tags automatically, publish to GitHub Releases, Slack and Jira |
 | All model providers: Ollama, LiteLLM, GitHub Models / Copilot, Claude Code and Codex CLIs, the plugin protocol | **Write-back and automation:** PR comments, Releases publishing, runs across many repos |
 | Privacy modes, request audit hashes, OTEL model-log export | **Forge breadth:** GitHub Enterprise Server and GitHub App authentication, GitLab, Bitbucket and Jira adapters |
-| Read-only commit-to-PR lookup on github.com (`VERLATO_PR_ADAPTER=github`), `standard-git` and `none` | **Org policy and governance:** central config, enforced privacy level, approved providers, house style, required review before publish |
+| Read-only commit-to-PR lookup on github.com (`VERLATO_PR_ADAPTER=github`, and PR titles for `standard-git` merge commits), `standard-git` and `none` | **Org policy and governance:** central config, enforced privacy level, approved providers, house style, required review before publish |
 | Local feedback, adaptive tuning and the `doctor` commands for one user's repository | **Team analytics:** cross-repo history, feedback, provider cost and latency (DuckDB/Delta or Postgres) |
 | The extension points below | **Multi-user service:** team service with SSO/SAML, RBAC and review workflows |
 
