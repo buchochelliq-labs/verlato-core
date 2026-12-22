@@ -27,6 +27,19 @@ The "before" is the same unreviewed draft with `summary_style: "evidence"`, whic
 old wording; the evidence is still there in `draft json`, the extension's *What changed* and
 anything you send to a model. See [Concepts](guide/concepts.md).
 
+## One line per pull request, titled like the pull request
+
+A merged pull request used to be titled `Merge pull request #12 from demo/feature/csv-export`,
+and a PR that touched several areas became one line per area. Now each PR is one item titled
+like the PR: from GitHub's read-only API when a token is available, otherwise from the merge
+commit, the branch's own commits or the branch name. In the demo, PR #12 reads
+"Export the board as CSV (PR #12)." See
+[Pull-request mapping](guide/concepts.md#pull-request-mapping).
+
+Ranges also start in the right place when a release was squash-merged and the squash commit
+tagged: Verlato finds the commit with the tag's tree on the first-parent history and starts
+there, so already-released PRs don't come back. See [Ranges](guide/concepts.md#ranges).
+
 ## A model sees what changed, not a raw diff
 
 When you ask a model for better wording, Verlato sends it IntentumDiff's review of the code:
@@ -125,17 +138,18 @@ binding. Since 0.2 it is one native Rust program with the engine linked in, and 
 package is a thin wrapper around it. Python, Node and network access are not needed to run it.
 
 Timings for `verlato draft json` over 28 commits of this repository
-(`v0.2.0-beta.1..v0.2.0-beta.2`, 16 change items from both), three runs each on a 4-vCPU Linux
-container with the semantic cache off:
+(`v0.2.0-beta.1..v0.2.0-beta.2`), three runs each on a 4-vCPU Linux container, with the
+semantic cache and the GitHub lookup off:
 
 | Engine | Python implementation | Native (0.2) |
 |---|---|---|
-| IntentumDiff (semantic review) | 71–75 s | 23–26 s |
-| `git` (text patches) | 0.31–0.34 s | 0.15 s |
+| IntentumDiff (semantic review) | 71–75 s | 22–23 s |
+| `git` (text patches) | 0.31–0.34 s | 0.16–0.18 s |
 
 The Python implementation is commit `33ca31a`, the last one that had it, with its own engine
 (`intentumdiff-python` 0.0.2b2); the native build uses IntentumDiff 0.0.3b2, so the semantic
-row compares two engine versions as well as two runtimes. Both produced the same 16 items.
+row compares two engine versions as well as two runtimes. The Python implementation drafted 16
+items; native drafts 7, one per pull request, and the same 16 with `split_prs_by_area: true`.
 
 ## Everywhere you work
 

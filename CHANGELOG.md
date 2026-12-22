@@ -1,10 +1,19 @@
 ## Unreleased
 
 ### Changed
+- A pull request is one item, titled like the pull request: from GitHub's read-only API when a token is
+  available (`github_lookup: "off"` turns it off), otherwise from the merge commit's body, the branch's
+  commits or the branch name. Areas stay in the item's evidence; `split_prs_by_area: true` restores one
+  item per area. In the prose style a PR's line is its title, plus the first sentence of its
+  description when known. Items that used to be split get new ids (#37, #38, #42).
 - Everything that calls a model (providers, privacy modes, request audits, the model log) moved into a
   new crate, `crates/model-kit`, with no Verlato prompts or wording, so other programs can use it.
   Verlato's settings, logs, schemas and audit hashes are unchanged; `verlato::providers` keeps its
   names, prompts and the stub and mock providers.
+
+### Fixed
+- A range that starts at a squash-merged, tagged release no longer brings back the released pull
+  requests: Verlato starts at the first-parent commit with the tag's tree, and says so (#36).
 
 ### Documentation
 - A [What's new in Verlato 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/) page with

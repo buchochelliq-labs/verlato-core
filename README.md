@@ -35,6 +35,8 @@ allow it.
   |---|---|
   | `fix: reject tasks with empty titles: IntentumDiff semantic review: additive changes only; 1 file(s) reviewed; groups: meaningful:4, refactoring:1, noise:1; added: overdue; renamed: open_tasks -> pending; …` | ``Rejected tasks with empty titles. Renamed `open_tasks` to `pending` (possible breaking change); added `overdue`.`` |
 
+- **One line per pull request, titled like the pull request**, not `Merge pull request #12 from …`,
+  and ranges that start right after a squash-merged release.
 - **A VS Code view built around draft, review, write:** one button to draft, warnings on the
   change they concern, Edit in place, Reword with a model, and a pinned bar that writes
   `CHANGELOG.md`.
