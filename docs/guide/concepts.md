@@ -66,7 +66,9 @@ title and its semantic evidence (`summary_style: "prose"`, the default):
   optional parameters added to existing functions, and the symbols a feature adds.
   `Update app helpers` reads "Updated app helpers. Removed `gone` (possible breaking change);
   added optional parameters to `greet`; added `fresh`."
-- A title that says nothing (`wip`, `misc`, `fix stuff`) is replaced by the facts:
+- A title that says nothing (`wip`, `misc`, `fix stuff`), or that starts with a
+  work-in-progress marker (`wip settings`, `WIP: settings`, `[wip] …`, `tmp …`), is replaced
+  by the facts:
   "Renamed `fresh` to `renamed_fresh` (possible breaking change).", or, without a semantic
   review, the changed files ("Updated `src/app.py`.").
 - Breaking changes say so, formatting-only and refactoring-only changes are marked as such,
@@ -81,6 +83,9 @@ VS Code extension and models read it.
 A model, when configured, writes the summary instead. `summary_style: "evidence"` (or
 `VERLATO_SUMMARY_STYLE=evidence`) restores the earlier behaviour, where the summary *was* the
 evidence summary and each entry read `- <title>: <evidence summary>`.
+
+The two styles side by side, on the same draft, are in
+[What's new in Verlato 0.2](../whats-new.md#release-notes-that-read-like-release-notes).
 
 ## Review status
 

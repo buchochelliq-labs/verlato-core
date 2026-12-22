@@ -55,6 +55,10 @@ in `draft json`, in a section marked `"hidden": true`).
 - Updated the build scripts.
 ```
 
+In the demo repository, sections like these and a fragment for PR 12 give:
+
+![Custom sections and a fragment in the taskboard demo](../assets/screenshots/cli-changelog-sections.png)
+
 **Breaking changes are protected.** They are listed first unless you place their section
 yourself, and a section that holds them can't be hidden: `"hide": ["breaking"]` is a
 configuration error. A fragment can't move a breaking change into another section either, so
@@ -157,3 +161,5 @@ counts by SemVer impact and the suggested version bump, the number of pull reque
 fragments, where each visible summary came from (`fragment`, `human`, `model`, `prose`,
 `evidence`), and the ids of changes flagged by `conventional_commits`. See
 [Output formats](../reference/output-formats.md#draft-stats).
+
+![Draft stats for the demo draft](../assets/screenshots/cli-draft-stats.png){ width="520" }

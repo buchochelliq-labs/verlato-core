@@ -1,3 +1,20 @@
+## Unreleased
+
+### Changed
+- Everything that calls a model (providers, privacy modes, request audits, the model log) moved into a
+  new crate, `crates/model-kit`, with no Verlato prompts or wording, so other programs can use it.
+  Verlato's settings, logs, schemas and audit hashes are unchanged; `verlato::providers` keeps its
+  names, prompts and the stub and mock providers.
+
+### Documentation
+- A [What's new in Verlato 0.2](https://buchochelliq-labs.github.io/verlato-core/whats-new/) page with
+  real before-and-after output: prose vs evidence summaries, what a model is given vs a raw diff, the
+  extension before and after its redesign, default vs custom changelog sections, and native vs Python
+  timings on a 28-commit range.
+- New generated captures: the summary styles side by side, custom sections with a fragment, and
+  `draft json --stats`; every screenshot and recording regenerated. The READMEs show the new features.
+- The technical guide explains using `model-kit` on its own.
+
 ## 0.2.0-beta.2 (2026-12-21)
 
 The second pre-release: PyPI `verlato-core` 0.2.0b2 (`pip install --pre verlato-core`), GitHub Releases

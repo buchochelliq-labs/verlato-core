@@ -40,7 +40,7 @@ scripts/screenshots/capture.sh
    GitHub and the extension stores, and are built from stills with fixed durations. The
    workflow recording is copied to `vscode-extension/media/workflow.gif`.
 
-The demo repository lives at `/srv/demo/taskboard` (override with `DEMO_DIR`) and the parser
+The demo repositories live under `/srv/demo` (override with `DEMO_DIR`): `taskboard` (reviewed), `recording/taskboard`, `compare/taskboard` and `changelog/taskboard`, and the parser
 bundle is linked at `/opt/verlato/wasm`, so no machine-specific path appears in an image. The
 model provider is the deterministic `mock`, so the captures need no model and are
 reproducible. Look at every image before committing it.
@@ -59,3 +59,7 @@ reproducible. Look at every image before committing it.
 | `recordings/vscode-workflow.gif` | the Release Notes view: draft, edit, approve, name the version, write |
 | `recordings/cli-draft.gif` | `verlato draft preview`, then `draft apply` |
 | `cli-help.png`, `cli-doctor-engine.png`, `cli-draft-preview.png` | terminal sessions |
+| `cli-summary-prose.png`, `cli-summary-evidence.png` | the same unreviewed draft with prose summaries and with `VERLATO_SUMMARY_STYLE=evidence` (a second copy of the demo, `compare/taskboard`) |
+| `cli-changelog-sections.png` | custom sections from `scripts/screenshots/changelog-sections.json`, `verlato fragment new` and the resulting draft (a third copy, `changelog/taskboard`) |
+| `cli-draft-stats.png` | `draft json --stats` for that draft |
+| `showcase/vscode-before-0.2.0-beta.1.png` | not generated: the Control view before the redesign, kept from commit `cfd86a7` for [What's new](../whats-new.md) |

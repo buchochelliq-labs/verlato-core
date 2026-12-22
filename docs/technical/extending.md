@@ -57,6 +57,56 @@ Rules:
 A complete, compiling example that registers one of each is
 [`crates/verlato/tests/extensions.rs`](https://github.com/buchochelliq-labs/verlato-core/blob/main/crates/verlato/tests/extensions.rs).
 
+## Using the model layer on its own: `model-kit`
+
+Everything that talks to a model lives in its own crate,
+[`crates/model-kit`](https://github.com/buchochelliq-labs/verlato-core/tree/main/crates/model-kit),
+so a program that is not Verlato can use the same providers, privacy modes, request audits and
+model activity log without copying them. It has no prompts or product wording of its own
+(a test, `the_crate_has_no_product_wording`, keeps it that way): a `Product` says who is
+calling and what to tell the model.
+
+```toml
+[dependencies]
+model-kit = { git = "https://github.com/buchochelliq-labs/verlato-core", rev = "<commit>" }
+```
+
+```rust
+use model_kit::{build_provider, Product, ProviderConfig, ProviderRequest};
+
+static PRODUCT: Product = Product {
+    system_prompt: |_task| "You sort letters. Answer with one word.",
+    agent_output: |_task| "Answer with one word.",
+    ..Product::new("Sorter", "sorter")
+};
+
+let config = ProviderConfig {
+    name: "ollama".into(),
+    model: Some("gemma4:latest".into()),
+    ..Default::default()
+};
+let provider = build_provider(&PRODUCT, &config, None)?;
+let answer = provider.summarize(&ProviderRequest {
+    task: "sort".into(),
+    prompt: "Dear Sir or Madam".into(),
+    ..Default::default()
+});
+```
+
+- **Providers:** Ollama, LiteLLM and anything that speaks the OpenAI chat format, GitHub
+  Models, the Claude Code and Codex CLIs, an external command (the
+  [plugin protocol](../guide/models.md)), and fallback chains of those.
+- **Settings** take the product's prefix: `Product::new("Sorter", "sorter")` reads
+  `SORTER_*` environment variables where Verlato reads `VERLATO_*`.
+- **Privacy modes, audit hashes and the model log** work as described in
+  [Privacy modes](../guide/privacy.md) and [Model telemetry](model-telemetry.md).
+- **Product hooks:** `other` adds providers the crate doesn't know, and `wrap` wraps every
+  provider it builds (Verlato uses it for its policy and event-sink extension points).
+- Like `verlato`, it is used as a git dependency at a pinned commit and is not published.
+
+`verlato::providers` keeps Verlato's prompts, its `stub` and `mock` providers and the extension
+hooks, and builds everything else through `model-kit`.
+
 ## Patched crates
 
 The IntentumDiff engine depends on two patched crates (`quote` and `zmij`, from
