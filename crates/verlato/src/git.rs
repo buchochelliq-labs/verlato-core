@@ -45,26 +45,32 @@ impl Git {
     /// First-parent commits in `base..head`, oldest first, with changed files and patches.
     pub fn collect_commits(&self, base: &str, head: &str) -> Result<Vec<Commit>> {
         let range = format!("{base}..{head}");
+        // Fields are NUL-separated and records end in a record separator, because bodies span
+        // lines and may hold tabs.
         let log = self.run(&[
             "log",
             "--first-parent",
-            "--pretty=format:%H%x09%P%x09%s%x09%an",
+            "--pretty=format:%H%x00%P%x00%s%x00%an%x00%b%x1e",
             &range,
         ])?;
         let mut commits: Vec<Commit> = log
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(|line| {
-                let mut parts = line.splitn(4, '\t');
+            .split('\x1e')
+            .map(|record| record.trim_start_matches('\n'))
+            .filter(|record| !record.is_empty())
+            .map(|record| {
+                let mut parts = record.splitn(5, '\0');
                 let sha = parts.next().unwrap_or("").to_owned();
-                let parents = parts.next().unwrap_or("");
+                let mut parents = parts.next().unwrap_or("").split_whitespace();
                 let message = parts.next().unwrap_or("").to_owned();
                 let author = parts.next().unwrap_or("").to_owned();
+                let body = parts.next().unwrap_or("").trim().to_owned();
                 Commit {
                     sha,
                     message,
+                    body,
                     author,
-                    parent_sha: parents.split_whitespace().next().map(str::to_owned),
+                    parent_sha: parents.next().map(str::to_owned),
+                    merged_parents: parents.map(str::to_owned).collect(),
                     ..Commit::default()
                 }
             })
@@ -538,7 +544,8 @@ impl GitHubApi {
         Ok(results)
     }
 
-    fn pull_request(&self, number: i64) -> anyhow::Result<PullRequest> {
+    /// A PR's title, body, labels and branches, without its files (one request).
+    pub fn pull_request_details(&self, number: i64) -> anyhow::Result<PullRequest> {
         let data = self.request_json(&format!("/repos/{}/pulls/{number}", self.repo), &[])?;
         anyhow::ensure!(
             data.is_object(),
@@ -550,7 +557,6 @@ impl GitHubApi {
                 .unwrap_or("")
                 .to_owned()
         };
-        let files = self.paginate(&format!("/repos/{}/pulls/{number}/files", self.repo))?;
         Ok(PullRequest {
             number,
             title: text(data.get("title")).trim().to_owned(),
@@ -566,22 +572,36 @@ impl GitHubApi {
                         .collect()
                 })
                 .unwrap_or_default(),
-            files: files
-                .iter()
-                .filter(|f| !text(f.get("filename")).is_empty())
-                .map(|f| ChangedFile {
-                    path: text(f.get("filename")),
-                    status: f
-                        .get("status")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("modified")
-                        .to_owned(),
-                    patch: text(f.get("patch")),
-                })
-                .collect(),
+            files: Vec::new(),
             base_ref: text(data.get("base").and_then(|b| b.get("ref"))),
             head_ref: text(data.get("head").and_then(|h| h.get("ref"))),
+            subject: String::new(),
         })
+    }
+
+    fn pull_request(&self, number: i64) -> anyhow::Result<PullRequest> {
+        let mut pr = self.pull_request_details(number)?;
+        let text = |value: Option<&serde_json::Value>| {
+            value
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let files = self.paginate(&format!("/repos/{}/pulls/{number}/files", self.repo))?;
+        pr.files = files
+            .iter()
+            .filter(|f| !text(f.get("filename")).is_empty())
+            .map(|f| ChangedFile {
+                path: text(f.get("filename")),
+                status: f
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("modified")
+                    .to_owned(),
+                patch: text(f.get("patch")),
+            })
+            .collect();
+        Ok(pr)
     }
 
     /// PRs for each commit; a failed commit lookup means "no PR", a failed PR fetch is an error.
@@ -678,6 +698,7 @@ pub fn map_commits_to_prs(
                 PullRequest {
                     number,
                     title: title.to_owned(),
+                    subject: title.to_owned(),
                     files: commit.files.clone(),
                     ..PullRequest::default()
                 },

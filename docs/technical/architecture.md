@@ -36,7 +36,7 @@ package are all front ends over the same library.
 | `cli.rs` | the command line (`verlato::cli::run` / `run_with`), shared by the executable and the bindings |
 | `pipeline.rs` | the `Context` for a repository: config, ranges, scans, drafts, reviews, apply, publish, feedback |
 | `config.rs` | `verlato.json` and its defaults |
-| `git.rs`, `grouper.rs` | collecting commits in a range, mapping commits to PRs (standard git, the GitHub REST API, or an extension's forge), and grouping commits into changesets |
+| `git.rs`, `pulls.rs`, `grouper.rs` | collecting commits in a range, mapping commits to PRs (standard git, the GitHub REST API, or an extension's forge), naming merge-commit PRs (GitHub lookup, merge body, branch commits, branch name), and grouping commits into changesets |
 | `engine.rs`, `semantic.rs` | the IntentumDiff engine: per-commit reviews (each file in parallel), privacy-safe digests, the per-commit cache, and group-level semantic evidence |
 | `evidence.rs`, `classifier.rs`, `vocab.rs` | compact diff evidence, deterministic classification (kind, area, audience, SemVer, confidence) and the shared vocabulary (sections, checksums, areas, Conventional Commits) |
 | `assist.rs` | model assistance: prompts and prompt budgets, the style profile |
@@ -67,7 +67,7 @@ Around the crate:
 
 1. A front end asks for a range (`base..head`).
 2. `git.rs` collects the commits and their changed files; the PR adapter maps commits to pull
-   requests.
+   requests, and `pulls.rs` gives merge-commit PRs their titles.
 3. With the `intentumdiff` engine, `engine.rs` reviews every commit that is not cached
    (`parent..sha`, each file in parallel) and attaches a digest: change groups, symbol edits,
    guardrails and unreviewed files. Only structure and identifier names are kept.

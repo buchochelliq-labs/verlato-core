@@ -17,12 +17,14 @@ column).
 | `VERLATO_SEMANTIC_CROSS_FILE` | `1`/`true` turns cross-file move/rename detection on, `0` off (overrides `semantic_cross_file`) | `verlato.semanticCrossFile` |
 | `VERLATO_SEMANTIC_MAX_NODES` | raised engine size limit in tree nodes (overrides `semantic_max_nodes`) | |
 | `VERLATO_PR_ADAPTER` | `standard-git` (default), `github` or `none` ([PR mapping](../guide/concepts.md#pull-request-mapping)) | |
-| `VERLATO_GITHUB_REPO` | `owner/repo` for the `github` PR adapter | |
-| `GITHUB_TOKEN` or `GH_TOKEN` | token for the `github` PR adapter and the GitHub Models provider | |
+| `VERLATO_GITHUB_REPO` | `owner/repo` for the `github` PR adapter and PR title lookups (default: the github.com `origin`) | |
+| `GITHUB_TOKEN` or `GH_TOKEN` | token for the `github` PR adapter, PR title lookups (else `gh auth token`) and the GitHub Models provider | |
+| `VERLATO_GITHUB_LOOKUP` | `auto` (default) or `off`: look up merge-commit PRs' titles, bodies and labels on GitHub when a token is available (`github_lookup`, [details](../guide/concepts.md#pull-request-mapping)) | |
 | `VERLATO_GITHUB_API_URL` | GitHub REST API base URL (default `https://api.github.com`) | |
 | `VERLATO_COMMIT_INTENT_INFERENCE` | `off` or `low-signal` | `verlato.commitIntentInference` |
 | `VERLATO_FEEDBACK_INCLUDE_TEXT` | `1` keeps summary text in feedback events | `verlato.feedbackIncludeText` |
 | `VERLATO_SUMMARY_STYLE` | `prose` (default) or `evidence`: how model-free summaries are written (`summary_style`) | |
+| `VERLATO_SPLIT_PRS_BY_AREA` | `1`/`true` splits a PR into one item per area it touches, `0` keeps one item per PR (overrides `split_prs_by_area`) | |
 
 ## Models
 

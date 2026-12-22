@@ -35,8 +35,13 @@ pub struct Commit {
     pub sha: String,
     /// The commit subject (the collector reads `%s`, like the Python implementation).
     pub message: String,
+    /// The commit message body after the subject (GitHub puts a merged PR's title there when
+    /// it is merged in the web UI). Only used to name merge-commit PRs.
+    pub body: String,
     pub author: String,
     pub parent_sha: Option<String>,
+    /// The other parents of a merge commit (the merged branch is the first of them).
+    pub merged_parents: Vec<String>,
     pub files: Vec<ChangedFile>,
     /// IntentumDiff digest for `parent_sha..sha`, attached by the collector.
     pub semantics: Option<CommitSemantics>,
@@ -97,6 +102,10 @@ pub struct PullRequest {
     pub files: Vec<ChangedFile>,
     pub base_ref: String,
     pub head_ref: String,
+    /// The commit subject local git found the PR from (`standard-git`), kept when `title` is
+    /// replaced by a better one, so the item's checksum, and with it its review state, does
+    /// not depend on whether the GitHub API was reachable.
+    pub subject: String,
 }
 
 #[derive(Debug, Clone)]

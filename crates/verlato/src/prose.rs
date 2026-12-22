@@ -195,6 +195,8 @@ pub struct ProseInput<'a> {
     /// The changed files and their statuses (`added`, `modified`, `deleted`, `renamed`): the
     /// fallback facts when the title is vague and there is no semantic evidence.
     pub files: &'a [(String, String)],
+    /// The PR description, when known (GitHub API): its first sentence follows the title.
+    pub body: &'a str,
 }
 
 /// The release-note sentence for one item.
@@ -221,10 +223,14 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
     let breaking = explicit_breaking || input.kind == "breaking";
     let vague = is_vague(&description) || is_vague(&title) || merge_title().is_match(&title);
 
+    // A PR's title says what it does: the symbols it added are evidence, not release-note text
+    // (they stay in the item's evidence). Possible breaks are still named.
+    let titled_pr = input.pr_number.is_some() && !vague;
     let facts = Facts::from(
         input.semantic,
         &description,
-        vague || commit_type == Some("feat") || input.kind == "added",
+        !titled_pr && (vague || commit_type == Some("feat") || input.kind == "added"),
+        !titled_pr,
     );
     let mut sentences: Vec<String> = Vec::new();
     if vague {
@@ -250,6 +256,11 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
             first.push_str(" (no behaviour change)");
         }
         sentences.push(sentence(&first));
+        if titled_pr {
+            if let Some(detail) = first_sentence(input.body).filter(|d| !same_text(d, &first)) {
+                sentences.push(sentence(&detail));
+            }
+        }
         if let Some(clause) = facts.clause() {
             sentences.push(sentence(&clause));
         }
@@ -262,6 +273,61 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
         sentences.push(before_period(&last, " (possible breaking change)"));
     }
     bound(&sentences.join(" "))
+}
+
+const MAX_BODY_SENTENCE_CHARS: usize = 160;
+
+/// The first sentence of a PR description's first paragraph of prose: headings, lists, quotes,
+/// tables, code, images and HTML comments are skipped. `None` when it is too short or too long
+/// to stand next to the title.
+pub fn first_sentence(body: &str) -> Option<String> {
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    let comment = COMMENT.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
+    let body = comment.replace_all(body, "");
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut in_code = false;
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        let structural = line.starts_with('#')
+            || line.starts_with(['-', '*', '+', '>', '|', '!', '<'])
+            || line.chars().next().is_some_and(|c| c.is_ascii_digit()) && line.contains(". ");
+        if line.is_empty() || structural {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        paragraph.push(line);
+    }
+    let text = paragraph.join(" ");
+    let end = text
+        .char_indices()
+        .find(|(i, c)| {
+            matches!(c, '.' | '!' | '?')
+                && text[i + 1..].chars().next().is_none_or(char::is_whitespace)
+        })
+        .map(|(i, _)| i + 1)
+        .unwrap_or(text.len());
+    let sentence = text[..end].trim();
+    let words = sentence.split_whitespace().count();
+    (words >= 3 && sentence.chars().count() <= MAX_BODY_SENTENCE_CHARS).then(|| sentence.to_owned())
+}
+
+/// Whether two sentences say the same, ignoring case and punctuation.
+fn same_text(a: &str, b: &str) -> bool {
+    let normal = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    normal(a) == normal(b)
 }
 
 /// "updated `src/app.py`; added `docs/x.md`" from the changed files.
@@ -416,7 +482,14 @@ struct Facts {
 }
 
 impl Facts {
-    fn from(semantic: Option<&SemanticEvidence>, description: &str, name_additions: bool) -> Self {
+    /// `name_additions`: name the added symbols. `additions_with_others`: also name them next
+    /// to other symbol facts (a removal with the addition that replaced it).
+    fn from(
+        semantic: Option<&SemanticEvidence>,
+        description: &str,
+        name_additions: bool,
+        additions_with_others: bool,
+    ) -> Self {
         let Some(semantic) = semantic else {
             return Self::default();
         };
@@ -458,7 +531,7 @@ impl Facts {
             || !semantic.removed_symbols.is_empty()
             || !semantic.signature_changes.is_empty()
             || !semantic.extended_signatures.is_empty();
-        let added = if name_additions || other_facts {
+        let added = if name_additions || (additions_with_others && other_facts) {
             names(&semantic.added_symbols)
                 .into_iter()
                 .filter(|name| !mentioned(name.rsplit('.').next().unwrap_or(name)))
@@ -579,6 +652,7 @@ mod tests {
             kind,
             semantic,
             files: &[],
+            body: "",
         })
     }
 
@@ -699,6 +773,7 @@ mod tests {
                 kind: "changed",
                 semantic: None,
                 files: &[],
+                body: "",
             })
         };
         assert_eq!(with_pr("Export API (#12)"), "Export API.");
@@ -718,6 +793,81 @@ mod tests {
     }
 
     #[test]
+    fn titled_prs_read_as_their_title_and_body() {
+        let mut evidence = evidence("behavioral");
+        evidence.added_symbols = vec!["setNoGitRepository in src/extension.ts".into()];
+        let pr = |title: &str, body: &str, semantic: Option<&SemanticEvidence>| {
+            release_note(&ProseInput {
+                title,
+                pr_number: Some(192),
+                kind: "changed",
+                semantic,
+                files: &[],
+                body,
+            })
+        };
+        // The added symbols are evidence, not release-note text.
+        assert_eq!(
+            pr(
+                "Stay quiet in folders that aren't git repositories",
+                "",
+                Some(&evidence)
+            ),
+            "Stay quiet in folders that aren't git repositories."
+        );
+        // The PR description's first sentence follows the title.
+        assert_eq!(
+            pr(
+                "Stay quiet in folders that aren't git repositories",
+                "<!-- template -->\n## Summary\n\nFolders that aren't git repositories no longer \
+                 show an error. The Changes view offers Initialize Repository.\n\n- detail",
+                Some(&evidence)
+            ),
+            "Stay quiet in folders that aren't git repositories. Folders that aren't git \
+             repositories no longer show an error."
+        );
+        // A possible break is still named.
+        let mut removed = evidence.clone();
+        removed.removed_symbols = vec!["reviewFileScore in src/mapper.ts".into()];
+        assert_eq!(
+            pr(
+                "Show only engine numbers in the review panel",
+                "",
+                Some(&removed)
+            ),
+            "Show only engine numbers in the review panel. Removed `reviewFileScore` (possible \
+             breaking change)."
+        );
+        // A merge subject is no title: the evidence speaks instead.
+        assert_eq!(
+            pr("Merge pull request #192 from o/fix/x", "", Some(&evidence)),
+            "Added `setNoGitRepository`."
+        );
+    }
+
+    #[test]
+    fn first_sentences_of_pr_descriptions() {
+        assert_eq!(
+            first_sentence("Configure Visible Change Types works again. It failed before.")
+                .as_deref(),
+            Some("Configure Visible Change Types works again.")
+        );
+        assert_eq!(
+            first_sentence("# Title\n\n```\ncode here.\n```\nSpans\ntwo lines here!\n").as_deref(),
+            Some("Spans two lines here!")
+        );
+        // Version numbers and file names don't end the sentence.
+        assert_eq!(
+            first_sentence("Requires VS Code 1.74 or later, see docs/x.md for details").as_deref(),
+            Some("Requires VS Code 1.74 or later, see docs/x.md for details")
+        );
+        assert_eq!(first_sentence("- only a list\n- of items"), None);
+        assert_eq!(first_sentence("Fixes it."), None);
+        assert_eq!(first_sentence(&"word ".repeat(60)), None);
+        assert_eq!(first_sentence(""), None);
+    }
+
+    #[test]
     fn vague_titles_without_evidence_fall_back_to_the_files() {
         let files = vec![
             ("src/app.py".to_owned(), "modified".to_owned()),
@@ -730,6 +880,7 @@ mod tests {
             kind: "changed",
             semantic: None,
             files: &files,
+            body: "",
         };
         assert_eq!(
             release_note(&input),
