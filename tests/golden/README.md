@@ -31,6 +31,11 @@ Python implementation was removed.
   was recorded again. Its fixes (#316, #166, Terraform repeated blocks, #314's parser errors) are
   covered by tests with expected values in `tests/test_semantic_engine.py`.
   Those Python changes are kept as `intentumdiff-0.0.3.patch` next to this file.
+- **IntentumDiff 0.0.3b5:** moving to intentumdiff-python 0.0.3b5 (core `05bbdab9`) changed the
+  18 IntentumDiff scenarios' answers. They were recorded again on 2026-12-22 with the same patch,
+  and Python and Rust agreed on every one. The engine version in the recorded evidence, prompt
+  sizes and hashes changed, and some modifications lost a duplicate sub-expression addition; no
+  classification, verdict or summary changed. The git-engine scenarios replay unchanged.
 - **Not replayed:** the Python MCP server's stderr is recorded but never compared. Its rich
   traceback box, which wraps paths so they can't be replaced by placeholders, is omitted.
 
@@ -47,12 +52,15 @@ git -C ../recording checkout main -- tests/test_rust_parity.py README.md AGENT.m
 git -C ../recording apply "$PWD/tests/golden/intentumdiff-0.0.3.patch"
 cargo build --release -p verlato && scripts/fetch_intentumdiff_parsers.sh
 cd ../recording
-python -m venv .venv && .venv/bin/pip install -e '.[dev,mcp]' intentumdiff-python==0.0.3b1
+python -m venv .venv && .venv/bin/pip install -e '.[dev,mcp]' intentumdiff-python==0.0.3b5 \
+  fastmcp==4.2.2 mcp==2.3.0
 VERLATO_GOLDEN_RECORD=1 VERLATO_RUST_BIN=../verlato-core/target/release/verlato \
   .venv/bin/pytest tests/test_rust_parity.py -k '<the scenarios to record>'
 ```
 
-Record only the scenarios that need it, and copy just those files back. Leave `COLUMNS` unset,
+Record only the scenarios that need it, and copy just those files back. Keep `fastmcp` and `mcp`
+at those versions: newer ones add an `extensions` capability to the MCP `initialize` answer, which
+is the SDK's, not Verlato's. Leave `COLUMNS` unset,
 and check the MCP recordings for local paths in the Python server's stderr before committing.
 
 A replay asserts that each test asks the oracle exactly the recorded questions in the recorded

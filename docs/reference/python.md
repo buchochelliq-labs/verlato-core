@@ -16,7 +16,7 @@ for section in draft["sections"]:
         print(section["title"], item["id"], item["status"], item["summary"])
 
 verlato.__version__        # "0.2.0b2" (the PyPI version; `verlato --version` prints 0.2.0-beta.2)
-verlato.engine_version()   # "intentumdiff-core@97bb60cf98e4"
+verlato.engine_version()   # "intentumdiff-core@05bbdab9445f"
 verlato.parser_bundle()    # Path to the packaged parser bundle, or None
 ```
 

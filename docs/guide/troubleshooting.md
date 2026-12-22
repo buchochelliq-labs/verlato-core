@@ -65,7 +65,7 @@ engine's reason, and the changeset is then not reported as completely reviewed:
 
 | Kind | Meaning | What to do |
 |---|---|---|
-| `no_parser` | no bundled parser for the file type | nothing; the file still appears in path evidence |
+| `no_parser` | no parser could read the file type. Rare since IntentumDiff 0.0.3b5, which reviews files with no bundled parser as text | nothing; the file still appears in path evidence |
 | `parse_error` | the parser could not read one side of the change, usually incomplete or invalid syntax (a half-typed YAML list, an unclosed XML element); the reason names the side (`old` or `new`) and the parser's message | fix the syntax; the file still appears in path evidence |
 | `too_large` | the file exceeds the engine's size limits (about 10,000 lines) | raise `semantic_max_nodes` in `verlato.json` (or `VERLATO_SEMANTIC_MAX_NODES`), e.g. `200000` for about 20,000 lines; reviews get slower |
 | `incomplete` | the engine could not explain the whole change, so it is not a clean review | the reason carries the engine's message and a report link; please report it upstream |

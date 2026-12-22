@@ -18,7 +18,7 @@ use crate::semantic::{
 use crate::semantic::{digest_file_diff, truncate_chars};
 
 /// The engine revision this build links (pinned in Cargo.toml).
-pub const ENGINE_REVISION: &str = "97bb60cf98e4155c2a7e5fec6404432a89c4aede";
+pub const ENGINE_REVISION: &str = "05bbdab9445f88996754cc39d41a43ac5186af0f";
 
 pub fn engine_version() -> String {
     format!("intentumdiff-core@{}", &ENGINE_REVISION[..12])
