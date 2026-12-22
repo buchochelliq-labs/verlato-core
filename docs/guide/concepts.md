@@ -14,6 +14,21 @@ one of three ways:
 
 Give exactly one. The VS Code extension's Release Notes view has the same pickers, called *Since* and *Up to*.
 
+Verlato follows `--head`'s first-parent history, so a merged pull request counts once. A base
+that is not on that history needs care. This is common when a release branch is squash-merged
+into `main` and the squash commit is tagged: none of the release branch's commits are
+ancestors of the tag, and `tag..head` would list every change the tag already shipped. So:
+
+- When the base is not on `--head`'s first-parent history, Verlato looks there for the newest
+  commit whose tree is exactly the base's tree. That commit is the same release, and the range
+  starts from it. It says so on stderr: `verlato: v0.0.5 is not on HEAD's first-parent
+  history; using d2f8951, which has the same tree as v0.0.5, as the base.`
+- When there is no such commit and the base is not an ancestor of `--head` at all, Verlato
+  keeps the base and warns how many first-parent commits the range holds, since some of them
+  may already have shipped. Pass the right commit with `--base` instead.
+
+`--from-latest-tag` works the same way.
+
 ## From commits to release notes
 
 ```text
