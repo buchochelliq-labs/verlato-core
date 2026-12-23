@@ -190,16 +190,43 @@ fn node_name(node: &Value) -> String {
     str_field(node, "label").trim().to_owned()
 }
 
+/// The name a definition is reported under. Terraform blocks are labelled with their block
+/// type and labels (`resource aws_instance web`); they are named by the address Terraform
+/// itself uses (`aws_instance.web`, `data.aws_ami.base`, `module.net`, `var.region`,
+/// `output.ip`), so they qualify as symbols. Every other label is used as it is.
+fn definition_name(language: &str, node: &Value) -> String {
+    let label = node_name(node);
+    if !crate::visibility::is_hcl(language) {
+        return label;
+    }
+    crate::visibility::terraform_address(&label).unwrap_or(label)
+}
+
+/// The old and new definition of a MODIFICATION that changed a definition's name, keeping its
+/// node type.
+fn relabelled_definition<'a>(language: &str, change: &'a Value) -> Option<(&'a Value, &'a Value)> {
+    if str_field(change, "change_type") != "MODIFICATION" {
+        return None;
+    }
+    let old = change.get("old_node").filter(|n| n.is_object())?;
+    let new = change.get("new_node").filter(|n| n.is_object())?;
+    (is_definition(language, Some(old))
+        && is_definition(language, Some(new))
+        && str_field(old, "node_type") == str_field(new, "node_type")
+        && definition_name(language, old) != definition_name(language, new))
+    .then_some((old, new))
+}
+
 /// IntentumDiff attaches privacy-safe NodeFacts only to definition nodes; data-format nodes
 /// whose label is their node type or an index (`pair`, `[5]`) are not named symbols.
-fn is_definition(node: Option<&Value>) -> bool {
+fn is_definition(language: &str, node: Option<&Value>) -> bool {
     let Some(node) = node.filter(|n| n.is_object()) else {
         return false;
     };
     if !node.get("facts").is_some_and(Value::is_object) {
         return false;
     }
-    let name = node_name(node);
+    let name = definition_name(language, node);
     identifier().is_match(&name) && name != str_field(node, "node_type")
 }
 
@@ -314,7 +341,9 @@ pub fn digest_file_diff(
             let source = sources.map(|(old, new)| if change == "removed" { old } else { new });
             let visibility = match source {
                 Some(source) => crate::visibility::of(language, &name, Some(node), source),
-                None if crate::visibility::is_data_language(language) => crate::visibility::DATA,
+                None if crate::visibility::is_data_language(language) => {
+                    crate::visibility::of_data(language, Some(node))
+                }
                 None => "",
             };
             SymbolChange {
@@ -327,38 +356,45 @@ pub fn digest_file_diff(
                 visibility: visibility.into(),
             }
         };
-        if change_type == "ADDITION" && is_definition(new_node) {
+        let name = |node: &Value| definition_name(language, node);
+        if change_type == "ADDITION" && is_definition(language, new_node) {
             let node = new_node.unwrap();
-            add_symbol(
-                symbol(node_name(node), "added", node, None, None),
-                &mut symbols,
-            );
-        } else if change_type == "DELETION" && is_definition(old_node) {
+            add_symbol(symbol(name(node), "added", node, None, None), &mut symbols);
+        } else if change_type == "DELETION" && is_definition(language, old_node) {
             let node = old_node.unwrap();
             add_symbol(
-                symbol(node_name(node), "removed", node, None, None),
+                symbol(name(node), "removed", node, None, None),
                 &mut symbols,
             );
         } else if let (true, Some(old), Some(new)) =
             (refactoring_kind.starts_with("RENAME"), old_node, new_node)
         {
-            if node_name(old) != node_name(new) {
+            if name(old) != name(new) {
                 add_symbol(
                     symbol(
-                        node_name(new),
+                        name(new),
                         "renamed",
                         new,
-                        Some(node_name(old)),
+                        Some(name(old)),
                         Some(refactoring_kind.into()),
                     ),
                     &mut symbols,
                 );
             }
-        } else if refactoring_kind == "CHANGE_SIGNATURE" && is_definition(new_node) {
+        } else if let Some((old, new)) = relabelled_definition(language, change) {
+            // The engine pairs a definition whose name changed as one MODIFICATION when it
+            // recognises no RENAME refactoring (declarative blocks such as a data-model column;
+            // issue #23). A definition of the same kind under a new name is a rename: whatever
+            // used the old name breaks.
+            add_symbol(
+                symbol(name(new), "renamed", new, Some(name(old)), None),
+                &mut symbols,
+            );
+        } else if refactoring_kind == "CHANGE_SIGNATURE" && is_definition(language, new_node) {
             let node = new_node.unwrap();
             add_symbol(
                 symbol(
-                    node_name(node),
+                    name(node),
                     signature_change_kind(old_node, new_node, sources),
                     node,
                     None,
@@ -2076,6 +2112,133 @@ mod tests {
                 (1, 0, 2, 0)
             ),
             "signature"
+        );
+    }
+
+    fn evidence_for(review: &Value, path: &str) -> SemanticEvidence {
+        let mut commit = CommitSemantics::new("abc", Some("def"), "test");
+        commit
+            .files
+            .push(digest_file_diff(review, path, path, None, None));
+        build_semantic_evidence([&commit], None).unwrap()
+    }
+
+    /// Issue #23: Terraform blocks are named by address, so renamed, added and removed
+    /// resources are symbols, and renames are possible API breaks.
+    #[test]
+    fn terraform_blocks_are_addressable_symbols() {
+        let block = |label: &str| node(label, "block", None, true);
+        let review = json!({
+            "language": "hcl",
+            "changes": [
+                {"change_type": "REFACTORING", "refactoring_kind": "RENAME_SYMBOL", "old_node": block("resource aws_instance web"), "new_node": block("resource aws_instance app")},
+                {"change_type": "REFACTORING", "refactoring_kind": "RENAME_SYMBOL", "old_node": block("variable region"), "new_node": block("variable zone")},
+                {"change_type": "ADDITION", "old_node": null, "new_node": block("resource aws_s3_bucket logs")},
+                {"change_type": "DELETION", "old_node": block("output ip"), "new_node": null},
+                {"change_type": "ADDITION", "old_node": null, "new_node": block("provider aws")},
+                {"change_type": "DELETION", "old_node": block("lifecycle"), "new_node": null}
+            ],
+            "change_groups": [
+                {"kind": "REFACTORING", "raw_change_indices": [0, 1], "refactoring_kind": "RENAME_SYMBOL"},
+                {"kind": "MEANINGFUL_CHANGE", "raw_change_indices": [2, 3, 4, 5]}
+            ]
+        });
+        let digest = digest_file_diff(&review, "main.tf", "main.tf", None, None);
+        let found: Vec<(&str, &str, Option<&str>, &str)> = digest
+            .symbols
+            .iter()
+            .map(|s| {
+                (
+                    s.change.as_str(),
+                    s.name.as_str(),
+                    s.old_name.as_deref(),
+                    s.visibility.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "renamed",
+                    "aws_instance.app",
+                    Some("aws_instance.web"),
+                    "addressable"
+                ),
+                ("renamed", "var.zone", Some("var.region"), "addressable"),
+                ("added", "aws_s3_bucket.logs", None, "addressable"),
+                ("removed", "output.ip", None, "addressable"),
+                ("removed", "lifecycle", None, "data"),
+            ]
+        );
+        let evidence = evidence_for(&review, "main.tf");
+        assert_eq!(
+            evidence.api_break_candidates(),
+            vec![
+                "output.ip in main.tf",
+                "aws_instance.web -> aws_instance.app in main.tf",
+                "var.region -> var.zone in main.tf",
+            ]
+        );
+        assert_eq!(evidence.non_api_symbols, vec!["lifecycle in main.tf"]);
+        assert!(evidence.summary.contains("possible API break"));
+    }
+
+    #[test]
+    fn terraform_addresses() {
+        for (label, address) in [
+            ("resource aws_instance web", Some("aws_instance.web")),
+            (
+                "resource \"aws_instance\" \"web\"",
+                Some("aws_instance.web"),
+            ),
+            ("data aws_ami base", Some("data.aws_ami.base")),
+            ("module net", Some("module.net")),
+            ("variable region", Some("var.region")),
+            ("output ip", Some("output.ip")),
+            ("provider aws", None),
+            ("locals", None),
+            ("resource aws_instance", None),
+        ] {
+            assert_eq!(
+                crate::visibility::terraform_address(label).as_deref(),
+                address,
+                "{label}"
+            );
+        }
+    }
+
+    /// Issue #23: a MODIFICATION that changes a definition's name (a data-model column the
+    /// engine does not classify as a RENAME) is a rename, and a possible API break.
+    #[test]
+    fn relabelled_definition_is_a_rename() {
+        let column = |label: &str| node(label, "block", None, true);
+        let review = json!({
+            "language": "mfl",
+            "changes": [
+                {"change_type": "MODIFICATION", "old_node": column("kernel.users.display_name"), "new_node": column("kernel.users.full_name")},
+                {"change_type": "MODIFICATION", "old_node": column("kernel.users.email"), "new_node": column("kernel.users.email")},
+                {"change_type": "MODIFICATION", "old_node": column("kernel.users.id"), "new_node": node("kernel.users.key", "attribute", None, true)},
+                {"change_type": "MODIFICATION", "old_node": node("a", "expression", None, false), "new_node": node("b", "expression", None, false)},
+                {"change_type": "ADDITION", "old_node": null, "new_node": column("kernel.tenants.region")}
+            ],
+            "change_groups": [
+                {"kind": "MEANINGFUL_CHANGE", "raw_change_indices": [0, 1, 2, 3, 4]}
+            ]
+        });
+        let evidence = evidence_for(&review, "physical/kernel.mfl");
+        assert_eq!(
+            evidence.renamed_symbols,
+            vec!["kernel.users.display_name -> kernel.users.full_name in physical/kernel.mfl"]
+        );
+        assert_eq!(
+            evidence.api_break_candidates(),
+            evidence.renamed_symbols,
+            "a renamed column is a possible API break"
+        );
+        assert_eq!(
+            evidence.added_symbols,
+            vec!["kernel.tenants.region in physical/kernel.mfl"]
         );
     }
 }

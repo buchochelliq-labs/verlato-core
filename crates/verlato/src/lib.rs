@@ -15,6 +15,7 @@
 
 pub mod adaptive;
 pub mod assist;
+pub mod bump;
 pub mod changelog;
 pub mod classifier;
 pub mod cli;

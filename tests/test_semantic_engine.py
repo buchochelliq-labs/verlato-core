@@ -151,3 +151,61 @@ def test_files_the_parser_cannot_read_are_parse_errors(tmp_path: Path, path: str
     assert unreviewed["path"] == path
     assert unreviewed["kind"] == "parse_error", unreviewed
     assert "plugin returned error (new)" in unreviewed["reason"]
+
+
+_TERRAFORM = """resource "aws_instance" "web" {
+  ami           = "ami-123"
+  instance_type = "t3.micro"
+}
+
+output "ip" {
+  value = aws_instance.web.public_ip
+}
+"""
+
+
+def _draft_items(repo: Path) -> list[dict]:
+    run_env = {key: value for key, value in os.environ.items() if not key.startswith("VERLATO_")}
+    run_env.update({
+        "VERLATO_DIFF_ENGINE": "intentumdiff",
+        "VERLATO_MODEL_PROVIDER": "stub",
+        "VERLATO_SEMANTIC_CACHE_PATH": "off",
+    })
+    result = subprocess.run(
+        [sys.executable, "-m", "verlato", "draft", "json", "--base", "v1.0.0"],
+        cwd=repo, env=run_env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    return [item for section in json.loads(result.stdout)["sections"] for item in section["items"]]
+
+
+def test_terraform_renames_are_possible_api_breaks(tmp_path: Path):
+    """Issue #23: a renamed Terraform resource is named by its address and flagged."""
+    renamed = _TERRAFORM.replace('"web"', '"app"').replace("aws_instance.web", "aws_instance.app")
+    added = renamed + '\nresource "aws_s3_bucket" "logs" {\n  bucket = "logs"\n}\n'
+    repo = _repo(tmp_path, {"main.tf": _TERRAFORM}, {"main.tf": added})
+    semantic = _semantic(repo)
+    assert semantic["renamed_symbols"] == ["aws_instance.web -> aws_instance.app in main.tf"]
+    assert semantic["added_symbols"] == ["aws_s3_bucket.logs in main.tf"]
+    assert "non_api_symbols" not in semantic
+    assert "possible API break" in semantic["summary"]
+    [item] = _draft_items(repo)
+    assert "(possible breaking change)" in item["summary"]
+    assert item["status"] == "needs-review"
+    assert "`aws_instance.web` renamed to `aws_instance.app` may break callers" in item["bump_reason"]
+
+
+def test_breaking_items_explain_their_bump(tmp_path: Path):
+    """Issue #25: the note marks the finding that breaks callers, and the item says why."""
+    before = 'def display_name(user):\n    return user["name"]\n'
+    after = 'def full_name(user):\n    return user["name"]\n\n\ndef nickname(user):\n    return ""\n'
+    repo = _repo(tmp_path, {"users.py": before}, {"users.py": after})
+    _git(repo, "commit", "-q", "--amend", "-m", "refactor!: wip")
+    [item] = _draft_items(repo)
+    assert item["semver"] == "major"
+    assert item["bump_reason"] == (
+        "Major bump: a breaking change (marked by its commit or PR); "
+        "`display_name` renamed to `full_name`."
+    )
+    assert "`display_name` to `full_name` (breaking change)" in item["summary"]
+    assert "possible breaking change" not in item["summary"]

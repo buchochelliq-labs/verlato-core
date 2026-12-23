@@ -220,6 +220,10 @@ def _evidence_summaries(monkeypatch):
     # It also split a PR into one changeset per area it touched; the native default keeps one
     # changeset per PR (`split_prs_by_area`, covered by the grouper's tests).
     monkeypatch.setenv("VERLATO_SPLIT_PRS_BY_AREA", "1")
+    # Nor did it explain bump levels: draft items' `bump_reason` and the major-findings sentence
+    # are native (`changelog.bump_reasons`, covered by the bump module's tests and
+    # tests/test_semantic_engine.py).
+    monkeypatch.setenv("VERLATO_BUMP_REASONS", "0")
 
 
 @pytest.fixture(autouse=True)

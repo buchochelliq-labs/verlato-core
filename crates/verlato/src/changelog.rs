@@ -76,6 +76,9 @@ pub struct ChangelogConfig {
     /// Section ids left out of rendered notes.
     pub hidden: Vec<String>,
     pub fragments: FragmentConfig,
+    /// `changelog.bump_reasons`: give each draft item a `bump_reason`, and name the findings
+    /// that make an item major in the rendered notes (issue #25). Default on.
+    pub bump_reasons: Option<bool>,
 }
 
 fn kind_key(value: &str) -> String {
@@ -193,6 +196,13 @@ impl ChangelogConfig {
                 }
             }
         }
+        if let Some(value) = object.get("bump_reasons") {
+            config.bump_reasons = Some(
+                value
+                    .as_bool()
+                    .context("Invalid changelog.bump_reasons: expected true or false")?,
+            );
+        }
         if let Some(fragments) = object.get("fragments") {
             let fragments = fragments
                 .as_object()
@@ -217,6 +227,17 @@ impl ChangelogConfig {
             }
         }
         Ok(config)
+    }
+
+    /// `VERLATO_BUMP_REASONS` > `changelog.bump_reasons` > on.
+    pub fn bump_reasons(&self) -> bool {
+        match std::env::var("VERLATO_BUMP_REASONS") {
+            Ok(v) if !v.trim().is_empty() => matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            _ => self.bump_reasons.unwrap_or(true),
+        }
     }
 
     /// The section an item of `kind` is listed under.

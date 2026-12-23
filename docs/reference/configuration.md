@@ -91,6 +91,7 @@ is its own Keep a Changelog section; see [Changelog sections and fragments](../g
 |---|---|---|
 | `changelog.sections` | built-in | a list of section ids, or objects `{"id", "title"?, "aliases"?}`; listed sections come first, in this order; `aliases` are other change kinds (or synonyms such as `feat`) listed in the section |
 | `changelog.hide` | `[]` | section ids left out of the rendered notes; a section holding breaking changes can't be hidden |
+| `changelog.bump_reasons` | `true` | give each draft item a `bump_reason` (why it bumps the version as much as it does), and add `Major bump: …` to a major item's rendered line when its sentence doesn't name the findings that make it major |
 | `changelog.fragments.directory` | `changelog.d` | where release-note fragments live, relative to the repository root |
 | `changelog.fragments.on_apply` | `delete` | what `draft apply` to a `changelog` target does with the fragments it used: `delete`, `archive` (to `<directory>/archive/<version>/`) or `keep` |
 

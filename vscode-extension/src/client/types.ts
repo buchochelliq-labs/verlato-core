@@ -34,6 +34,8 @@ export interface DraftItem {
   /** IntentumDiff semantic review of this changeset; absent with the legacy git engine. */
   semantic?: SemanticEvidence | null;
   diff_engine?: "intentumdiff" | "git" | string;
+  /** Why the item bumps the version as much as it does (`changelog.bump_reasons`). */
+  bump_reason?: string;
 }
 
 export type SemanticVerdict = "style-only" | "refactor-only" | "additive" | "behavioral" | "unreviewed";

@@ -1,5 +1,11 @@
 ## Unreleased
 
+### Added
+- Draft items carry a `bump_reason`: why the item bumps the version as much as it does, from its kind,
+  what decided it (a Conventional Commit type, a label, the semantic review) and the findings that can
+  break callers. A major item whose sentence doesn't name those findings ends with `Major bump: …` in the
+  rendered notes. `changelog.bump_reasons: false` (or `VERLATO_BUMP_REASONS=0`) turns both off (#25).
+
 ### Changed
 - IntentumDiff 0.0.3b5 (core `05bbdab9`, parser bundle from `intentumdiff-python` 0.0.3b5). Files with
   no bundled parser are reviewed as text instead of being reported as `no_parser` (core #343); some
@@ -17,6 +23,14 @@
   names, prompts and the stub and mock providers.
 
 ### Fixed
+- Renames in declarative sources are possible API breaks (#23). Terraform blocks are named by their
+  address (`aws_instance.web`, `data.aws_ami.base`, `module.net`, `var.region`, `output.ip`), so renamed,
+  added and removed resources, data sources, modules, variables and outputs are symbols, and they count
+  as API instead of data keys. A modification that changes a definition's name, as the engine reports a
+  renamed data-model column, is a rename.
+- A breaking item's sentence marks the findings that break callers `(breaking change)`, instead of
+  marking them `(possible breaking change)` and putting `(breaking change)` after a compatible addition
+  (#25).
 - Cached semantic reviews are keyed by the parser bundle too: a fingerprint of
   `parser_manifest.json` and every `.wasm` joins the cache key, so adding, upgrading or rebuilding a
   parser re-reviews the commits instead of serving the old review. `doctor engine` reports it as
