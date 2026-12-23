@@ -322,7 +322,9 @@ struct RabPackage {
     paths: Vec<String>,
 }
 
-/// The packages of a `rab.yml` (`packages:` with `name`, `registry`, `version`, `tag`, `paths`).
+/// The packages of a `rab.yml` (`packages:` with `name`, `registry`, `manifest`, `version`,
+/// `tag`, `paths`). A package with no `paths` (or an empty list) ships its manifest's
+/// directory, as rab's own `Package.shipped` says.
 fn rab_packages(source: &str) -> Result<Vec<RabPackage>> {
     let document: serde_yaml::Value =
         serde_yaml::from_str(source).context("Unable to parse rab.yml")?;
@@ -346,11 +348,21 @@ fn rab_packages(source: &str) -> Result<Vec<RabPackage>> {
                     .replace("{name}", &name)
                     .replace("{version}", &version)
             });
-            let paths = package
+            let mut paths: Vec<String> = package
                 .get("paths")
                 .and_then(|p| p.as_sequence())
                 .map(|paths| paths.iter().filter_map(|p| text(Some(p))).collect())
                 .unwrap_or_default();
+            if paths.is_empty() {
+                // rab's fallback: everything under the manifest's directory.
+                if let Some(manifest) = text(package.get("manifest")).filter(|m| !m.is_empty()) {
+                    let manifest = manifest.trim_start_matches("./");
+                    paths.push(match manifest.rsplit_once('/') {
+                        Some((directory, _)) if !directory.is_empty() => format!("{directory}/**"),
+                        _ => "**".to_owned(),
+                    });
+                }
+            }
             Some(RabPackage {
                 registry: text(package.get("registry")).filter(|r| !r.is_empty()),
                 name,
@@ -483,6 +495,24 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
         .collect();
     paths.sort();
     paths
+}
+
+/// The fragments of `paths` as committed at `head`: what the range's fragment files say in
+/// the revision the note describes, whatever the working directory holds.
+fn fragments_at(
+    git: &Git,
+    head: &str,
+    paths: &[String],
+) -> Result<Vec<crate::fragments::Fragment>> {
+    let mut fragments = Vec::new();
+    for path in paths {
+        let source = git
+            .run(&["show", &format!("{head}:{path}")])
+            .with_context(|| format!("Unable to read fragment {path} at {head}"))?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fragments.extend(crate::fragments::parse_entries(path, name, &source)?);
+    }
+    Ok(fragments)
 }
 
 fn visible_items(document: &DraftDocument) -> Vec<&DraftItem> {
@@ -803,8 +833,25 @@ impl Context {
         };
         let head = request.head.clone();
 
-        // Change fields: Verlato's own evidence, no model.
-        let document = self.build_draft(&base, &head, "Unreleased", false, false, None)?;
+        // Change fields: Verlato's own evidence, no model. The fragments that shape the draft
+        // are the ones the range adds or changes, read at `head`: a fragment that is only in
+        // the checkout, or that an earlier range added, is not part of this change.
+        let fragments = fragments_in_range(
+            &git,
+            &base,
+            &head,
+            &self.config.changelog.fragments.directory,
+        );
+        let committed = fragments_at(&git, &head, &fragments)?;
+        let document = self.build_draft_with_fragments(
+            &base,
+            &head,
+            "Unreleased",
+            false,
+            false,
+            None,
+            Some(&committed),
+        )?;
         let visible = visible_items(&document);
         let changesets: Vec<HandoffChangeset> = visible
             .iter()
@@ -826,12 +873,6 @@ impl Context {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let fragments = fragments_in_range(
-            &git,
-            &base,
-            &head,
-            &self.config.changelog.fragments.directory,
-        );
 
         let rab = match git.run(&["show", &format!("{head}:rab.yml")]) {
             Ok(source) => Some(rab_packages(&source)?),
@@ -1261,6 +1302,35 @@ mod tests {
         // `*` does not cross a directory.
         assert!(touched(&["docs/guide/cli.md", "LICENSE"]).is_empty());
         assert!(rab_packages("sites: []\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rab_package_without_paths_ships_its_manifest_directory() {
+        // rab's `Package.shipped`: `paths`, else the manifest's directory.
+        let packages = rab_packages(
+            "packages:\n  - name: nested\n    manifest: crates/demo/Cargo.toml\n    version: \"1.0.0\"\n  - name: emptied\n    manifest: site/package.json\n    version: \"1.0.0\"\n    paths: []\n  - name: root\n    manifest: pyproject.toml\n    version: \"1.0.0\"\n  - name: listed\n    manifest: tools/Cargo.toml\n    version: \"1.0.0\"\n    paths: [\"docs/**\"]\n  - name: nowhere\n    version: \"1.0.0\"\n",
+        )
+        .unwrap();
+        let paths: Vec<&[String]> = packages.iter().map(|p| p.paths.as_slice()).collect();
+        assert_eq!(paths[0], ["crates/demo/**"]);
+        assert_eq!(paths[1], ["site/**"]);
+        assert_eq!(paths[2], ["**"]);
+        // Given paths are kept as they are: the manifest's directory is not added.
+        assert_eq!(paths[3], ["docs/**"]);
+        // No paths and no manifest: nothing to fall back to.
+        assert!(paths[4].is_empty());
+        let touched = |files: &[&str]| -> Vec<String> {
+            let files: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
+            rab_touched(&packages, &files)
+                .unwrap()
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        };
+        assert_eq!(touched(&["crates/demo/src/lib.rs"]), ["nested", "root"]);
+        assert_eq!(touched(&["site/src/app/main.ts"]), ["emptied", "root"]);
+        assert_eq!(touched(&["tools/src/main.rs"]), ["root"]);
+        assert_eq!(touched(&["README.md"]), ["root"]);
     }
 
     #[test]

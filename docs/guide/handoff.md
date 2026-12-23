@@ -47,9 +47,9 @@ There are two kinds of field, and Verlato keeps them apart.
 |---|---|
 | `summary` | the first two visible entries of the [draft](cli.md#draft-release-notes) for the range, written as the draft writes them, and how many more there are |
 | `changesets` | how many visible draft items the range has, by section |
-| `packages` | the release packages the changed files belong to: the `packages` of `rab.yml` whose `paths` match, when the repository has one; otherwise the nearest `Cargo.toml`, `package.json` or `pyproject.toml` above each file |
+| `packages` | the release packages the changed files belong to: the `packages` of `rab.yml` whose `paths` match (a package with no `paths` ships its manifest's directory, as in rab), when the repository has one; otherwise the nearest `Cargo.toml`, `package.json` or `pyproject.toml` above each file |
 | `breaking` | the breaking items' titles, or `none` |
-| `fragments` | the [fragments](changelog.md#fragments) the range adds or changes |
+| `fragments` | the [fragments](changelog.md#fragments) the range adds or changes. They are read as committed at `--head`, and only they shape the summary, the changesets and the breaking changes: a fragment that is only in the checkout, or that another range added, is not part of the note |
 | `publish_tag`, `publish_target` | with a `rab.yml`: the tag (`tag`, with the package's `version`) and the `registry` of the touched packages. Without one they have no source: set them in [`handoff.values`](#configure-the-fields) or pass `--field` |
 
 **The pull request's state** comes only from a source that read it:

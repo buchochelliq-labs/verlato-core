@@ -735,3 +735,95 @@ fn a_headed_fragment_reads_as_entries_in_a_draft() {
         ])
     );
 }
+
+/// The change fields describe the range as of `--head`: a fragment that is only in the
+/// checkout (not committed in the range) is not in the summary, the changeset count or the
+/// breaking changes, and the fragments are read at the head, not from the working directory.
+#[test]
+fn fragments_are_scoped_to_the_range_and_read_at_the_head() {
+    let repo = Repo::new();
+    let field = |document: &Value, id: &str| {
+        document["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["field"] == id)
+            .unwrap_or_else(|| panic!("no field {id}"))["value"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let handoff = |args: &[&str]| -> Value {
+        let mut all = vec!["handoff", "--base", "main", "--format", "json"];
+        all.extend_from_slice(args);
+        let output = repo.verlato(&all, &[]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        serde_json::from_str(&stdout(&output)).unwrap()
+    };
+    let committed = handoff(&[]);
+    assert_eq!(field(&committed, "breaking"), "none");
+
+    // A fragment nobody committed, and an uncommitted edit of the one the range adds.
+    repo.write(
+        "changelog.d/2026-12-02-not-in-the-range.md",
+        "---\nsection: removed\nbreaking: true\n---\nThe legacy exporter is gone.\n",
+    );
+    repo.write(
+        "changelog.d/2026-12-01-empty-board-export.md",
+        "### Fixed\n\n- An edit that was never committed.\n",
+    );
+    let dirty = handoff(&[]);
+    for id in ["summary", "changesets", "breaking", "fragments"] {
+        assert_eq!(field(&dirty, id), field(&committed, id), "{id}");
+    }
+    assert_eq!(dirty["changesets"], committed["changesets"]);
+    assert_eq!(field(&dirty, "breaking"), "none");
+    assert_eq!(
+        dirty["fragments"],
+        json!(["changelog.d/2026-12-01-empty-board-export.md"])
+    );
+
+    // --head names the commit before the fragment was added: no fragment is in that range,
+    // so none shapes its change fields, whatever the checkout holds.
+    repo.git(&["stash", "-q", "--include-untracked"]);
+    let earlier = handoff(&["--head", "topic~1"]);
+    assert_eq!(earlier["fragments"], json!([]));
+    assert_eq!(field(&earlier, "changesets"), "1 (1 fixed)");
+    assert!(
+        !field(&earlier, "summary").contains("Empty boards export a header row."),
+        "{earlier}"
+    );
+    let titles: Vec<&str> = earlier["changesets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["fix: export an empty board"]);
+}
+
+/// A `rab.yml` package without `paths` (or with an empty list) ships its manifest's
+/// directory, as rab's own `Package.shipped` says: a change there touches the package.
+#[test]
+fn a_package_without_paths_ships_its_manifest_directory() {
+    let repo = Repo::new();
+    repo.write(
+        "rab.yml",
+        "packages:\n  - name: demo-cli\n    registry: crates\n    manifest: crates/demo/Cargo.toml\n    version: \"1.4.0\"\n    tag: \"v{version}\"\n  - name: demo-site\n    registry: npm\n    manifest: site/package.json\n    version: \"2.0.0\"\n    paths: []\n",
+    );
+    repo.commit("chore: rab falls back to the manifest directories");
+    let output = repo.verlato(&["handoff", "--base", "main"], &[]);
+    let note = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // crates/demo/src/lib.rs changed: demo-cli, whose manifest is crates/demo/Cargo.toml.
+    // Nothing under site/ changed, and rab.yml at the root belongs to neither.
+    assert_eq!(
+        line(&note, "Packages touched:"),
+        "- Packages touched: demo-cli"
+    );
+    assert_eq!(
+        line(&note, "Selected publish tag"),
+        "- Selected publish tag: v1.4.0"
+    );
+    assert_eq!(line(&note, "Publish target:"), "- Publish target: crates");
+}
