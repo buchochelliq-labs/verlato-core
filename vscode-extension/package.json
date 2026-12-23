@@ -788,7 +788,7 @@
     "test": "npm run build && node --test test/*.test.js"
   },
   "devDependencies": {
-    "@types/node": "^20.16.0",
+    "@types/node": "^20.19.43",
     "@types/vscode": "^1.90.0",
     "@vscode-elements/elements": "^2.5.1",
     "typescript": "^7.1.2"
