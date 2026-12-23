@@ -603,55 +603,35 @@ fn repeated_across_suites(runs: &[Value]) -> bool {
 /// whose workflow run is not in `workflow_runs`.
 pub fn latest_checks(runs: Vec<Value>, workflow_runs: &[Value]) -> Vec<Value> {
     type Key<'a> = (u64, &'a str, &'a str);
-    let workflows: HashMap<u64, Key> = workflow_runs
+    // Each check suite's workflow, and its run's number: GitHub counts a workflow's runs up from
+    // 1. A job's own start time says nothing here, as an older run's job can start later.
+    let workflows: HashMap<u64, (Key, u64)> = workflow_runs
         .iter()
         .filter_map(|run| {
             let text = |key: &str| run.get(key).and_then(Value::as_str).unwrap_or("");
+            let number = |key: &str| run.get(key).and_then(Value::as_u64);
             Some((
-                run.get("check_suite_id")?.as_u64()?,
+                number("check_suite_id")?,
                 (
-                    run.get("workflow_id")?.as_u64()?,
-                    text("event"),
-                    text("head_branch"),
+                    (number("workflow_id")?, text("event"), text("head_branch")),
+                    number("run_number")?,
                 ),
             ))
         })
         .collect();
     let identity = |run: &Value| {
-        let suite = check_suite(run)?;
+        let (workflow, number) = *workflows.get(&check_suite(run)?)?;
         let name = run.get("name")?.as_str()?.to_owned();
-        Some((suite, *workflows.get(&suite)?, name))
+        Some(((workflow, name), number))
     };
-    // A check that has not started is newer than any that has. GitHub's times are all
-    // `YYYY-MM-DDTHH:MM:SSZ`, so they order as text.
-    let age = |run: &Value| {
-        let started = run.get("started_at").and_then(Value::as_str);
-        (
-            started.is_none(),
-            started.unwrap_or("").to_owned(),
-            run.get("id").and_then(Value::as_u64),
-        )
-    };
-    let mut newest: HashMap<(Key, String), (u64, _)> = HashMap::new();
-    for run in &runs {
-        if let Some((suite, workflow, name)) = identity(run) {
-            let candidate = (suite, age(run));
-            newest
-                .entry((workflow, name))
-                .and_modify(|best| {
-                    if candidate.1 > best.1 {
-                        *best = candidate.clone();
-                    }
-                })
-                .or_insert(candidate);
-        }
+    let mut newest: HashMap<(Key, String), u64> = HashMap::new();
+    for (check, number) in runs.iter().filter_map(identity) {
+        let best = newest.entry(check).or_insert(number);
+        *best = number.max(*best);
     }
     let replaced: Vec<bool> = runs
         .iter()
-        .map(|run| {
-            identity(run)
-                .is_some_and(|(suite, workflow, name)| newest[&(workflow, name)].0 != suite)
-        })
+        .map(|run| identity(run).is_some_and(|(check, number)| number < newest[&check]))
         .collect();
     runs.into_iter()
         .zip(replaced)
@@ -1376,58 +1356,50 @@ mod tests {
 
     #[test]
     fn only_a_newer_run_of_the_same_workflow_replaces_a_check() {
-        let check = |id: u64, name: &str, suite: u64, started: Value, conclusion: &str| {
-            json!({"id": id, "name": name, "check_suite": {"id": suite}, "started_at": started,
-                   "status": "completed", "conclusion": conclusion})
+        let check = |id: u64, name: &str, suite: u64| json!({"id": id, "name": name, "check_suite": {"id": suite}});
+        let workflow = |suite: u64, id: u64, event: &str, number: u64| {
+            json!({"check_suite_id": suite, "workflow_id": id, "event": event,
+                   "head_branch": "topic", "run_number": number})
         };
-        let workflow = |suite: u64, id: u64, event: &str| json!({"check_suite_id": suite, "workflow_id": id, "event": event, "head_branch": "topic"});
         let ids = |runs: Vec<Value>, workflows: &[Value]| -> Vec<u64> {
             latest_checks(runs, workflows)
                 .iter()
                 .map(|r| r["id"].as_u64().unwrap())
                 .collect()
         };
-        let (early, late) = (json!("2026-01-01T10:00:00Z"), json!("2026-01-01T10:00:09Z"));
-        let two = |first: &str, second: &str| {
-            vec![
-                check(2, "test", 20, late.clone(), second),
-                check(1, "test", 10, early.clone(), first),
-            ]
-        };
+        let two = || vec![check(2, "test", 20), check(1, "test", 10)];
         let same = [
-            workflow(10, 7, "pull_request"),
-            workflow(20, 7, "pull_request"),
+            workflow(10, 7, "pull_request", 1),
+            workflow(20, 7, "pull_request", 2),
         ];
-        assert_eq!(ids(two("cancelled", "success"), &same), [2]);
-        // The newest result counts, also when it is the failure.
-        assert_eq!(ids(two("success", "failure"), &same), [2]);
+        assert_eq!(ids(two(), &same), [2]);
+        // The run's number decides, not when its job started or which id is higher.
+        let mut late = two();
+        late[0]["started_at"] = json!("2026-01-01T10:00:00Z");
+        late[1]["started_at"] = json!("2026-01-01T10:00:09Z");
+        assert_eq!(ids(late, &same), [2]);
+        let mut waiting = two();
+        waiting[0]["started_at"] = json!("2026-01-01T10:00:00Z");
+        waiting[1]["started_at"] = Value::Null;
+        assert_eq!(ids(waiting, &same), [2]);
         // Another workflow, another event, or an unknown workflow: both are kept.
         let other = [
-            workflow(10, 7, "pull_request"),
-            workflow(20, 8, "pull_request"),
+            workflow(10, 7, "pull_request", 1),
+            workflow(20, 8, "pull_request", 2),
         ];
-        assert_eq!(ids(two("failure", "success"), &other), [2, 1]);
-        let push = [workflow(10, 7, "push"), workflow(20, 7, "pull_request")];
-        assert_eq!(ids(two("failure", "success"), &push), [2, 1]);
-        assert_eq!(ids(two("failure", "success"), &same[..1]), [2, 1]);
+        assert_eq!(ids(two(), &other), [2, 1]);
+        let push = [
+            workflow(10, 7, "push", 1),
+            workflow(20, 7, "pull_request", 2),
+        ];
+        assert_eq!(ids(two(), &push), [2, 1]);
+        assert_eq!(ids(two(), &same[..1]), [2, 1]);
         // Two jobs of one run may share a name.
-        let one_run = vec![
-            check(1, "test", 10, early.clone(), "failure"),
-            check(2, "test", 10, late.clone(), "success"),
-        ];
+        let one_run = vec![check(1, "test", 10), check(2, "test", 10)];
         assert_eq!(ids(one_run, &same), [1, 2]);
         // A check the newer run has not reached leaves the older one's result.
-        let unreached = vec![
-            check(1, "test", 10, early.clone(), "failure"),
-            check(2, "lint", 20, late.clone(), "success"),
-        ];
+        let unreached = vec![check(1, "test", 10), check(2, "lint", 20)];
         assert_eq!(ids(unreached, &same), [1, 2]);
-        // A queued check has no start time yet, and is the newer one.
-        let queued = vec![
-            check(1, "test", 10, early, "success"),
-            check(2, "test", 20, Value::Null, ""),
-        ];
-        assert_eq!(ids(queued, &same), [2]);
     }
 
     #[test]

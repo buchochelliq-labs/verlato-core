@@ -484,9 +484,9 @@ fn a_replaced_run_is_not_counted() {
         check("rust", 12, "2026-12-23T22:57:18Z", "success"),
     ]);
     let workflows = json!({"total_count": 3, "workflow_runs": [
-        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 11},
-        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 10},
-        {"workflow_id": 2, "event": "pull_request", "head_branch": "topic", "check_suite_id": 12},
+        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 11, "run_number": 2},
+        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 10, "run_number": 1},
+        {"workflow_id": 2, "event": "pull_request", "head_branch": "topic", "check_suite_id": 12, "run_number": 1},
     ]});
     let note = |extra: Vec<(&'static str, String, String)>| {
         let forge = Forge::pull_request_with(
