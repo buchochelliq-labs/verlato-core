@@ -56,6 +56,7 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
 | `reviewed_by`, `reviewed_at`, `edited_summary` | the reviewer's decision |
 | `summary_provenance` | for applied suggestions: provider, model, prompt hash, tone, style, response metadata and time |
 | `diff_engine` | `intentumdiff` or `git` |
+| `bump_reason` | why the item bumps the version as much as it does: its kind, what decided it, and the findings that can break callers, e.g. `Major bump: a breaking change (marked by its commit or PR); `users.display_name` renamed to `users.full_name`.` or `Patch bump: a behaviour change; review: `aws_instance.web` renamed to `aws_instance.app` may break callers.` (`changelog.bump_reasons`) |
 | `fragments` | the release-note fragments that wrote or extended the item (only when there are any) |
 | `semantic` | the IntentumDiff review (below), or `null` with the `git` engine |
 
@@ -128,10 +129,14 @@ The `github-release` format (`draft preview`, `render --format github-release`):
 - Export a board as CSV (PR #12).
 
 ### Fixed
-- Rejected tasks with empty titles. Renamed `open_tasks` to `pending`; added `overdue` (possible breaking change).
+- Rejected tasks with empty titles. Renamed `open_tasks` to `pending` (possible breaking change); added `overdue`.
 ```
 
-Each entry is the item's summary followed by its PR. With `summary_style: "evidence"` an entry
+Each entry is the item's summary followed by its PR. The breaking-change marker sits on the
+findings that can break callers, not on compatible additions: `(breaking change)` on a breaking
+item, `(possible breaking change)` otherwise. A major item whose sentence doesn't name the
+findings that make it major (an edited or model-written summary) ends with them:
+`Major bump: `users.display_name` renamed to `users.full_name`.` With `summary_style: "evidence"` an entry
 reads `- <title> (PR #12): <summary>` instead, as in Verlato 0.1 (see
 [Summaries](../guide/concepts.md#summaries)).
 

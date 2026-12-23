@@ -1680,3 +1680,25 @@ test("keeps rows at the top when a filter leaves little to show", () => {
   assert.match(html, /main \{[^}]*align-content: start;/);
   assert.match(html, /Nothing left to review/);
 });
+
+test("explains an item's SemVer impact on hover with its bump reason", () => {
+  const reason = "Major bump: a breaking change (marked by its commit or PR); `display_name` renamed to `full_name`.";
+  const render = (item) => buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    document: {
+      version: "Unreleased",
+      base_ref: "v1.0.0",
+      head_ref: "HEAD",
+      item_count: 1,
+      rendered: { "github-release": "", changelog: "" },
+      sections: [{ title: "Breaking Changes", items: [item] }],
+    },
+    overview: { branches: [], tags: [], commits: [], releases: [], unpublishedCount: 0 },
+  });
+  const html = render(draftItem({ id: "ci_1", title: "Rename display name", semver: "major", bump_reason: reason }));
+  assert.match(html, /<span title="Major bump: a breaking change \(marked by its commit or PR\); `display_name` renamed to `full_name`\.">major change<\/span>/);
+  // Older runtimes send no reason: the chip has no tooltip.
+  assert.match(render(draftItem({ id: "ci_1", title: "Rename display name", semver: "major" })), /<span>major change<\/span>/);
+});

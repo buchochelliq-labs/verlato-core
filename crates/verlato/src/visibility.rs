@@ -14,6 +14,9 @@
 //! - `internal`: a module-level name that is not exported;
 //! - `data`: a heading or key of a document or data file (Markdown, JSON, YAML, TOML, ...),
 //!   which no caller imports;
+//! - `addressable`: a declarative definition that other configuration refers to by address: a
+//!   Terraform `resource`, `data` source, `module`, `variable` or `output`. Renaming or removing
+//!   one breaks its references (and Terraform destroys and recreates a renamed resource);
 //! - empty: unknown (another language, or no position), treated as public.
 //!
 //! Repository-level surfaces (a VS Code extension, `public_api: false`) are applied on top in
@@ -29,6 +32,7 @@ pub const PRIVATE: &str = "private";
 pub const LOCAL: &str = "local";
 pub const INTERNAL: &str = "internal";
 pub const DATA: &str = "data";
+pub const ADDRESSABLE: &str = "addressable";
 
 /// Visibilities that no caller outside the file (or the package) can depend on.
 pub fn is_hidden(visibility: &str) -> bool {
@@ -64,6 +68,44 @@ pub fn is_data_language(language: &str) -> bool {
     )
 }
 
+/// HCL, the language of Terraform configuration.
+pub fn is_hcl(language: &str) -> bool {
+    matches!(language.to_lowercase().as_str(), "hcl" | "terraform")
+}
+
+/// The Terraform address of a block labelled `<block type> <labels...>`:
+/// `resource aws_instance web` is `aws_instance.web`, `data aws_ami base` is
+/// `data.aws_ami.base`, `module net` is `module.net`, `variable region` is `var.region` and
+/// `output ip` is `output.ip`. `None` for other blocks (`provider`, `locals`, nested blocks).
+pub fn terraform_address(label: &str) -> Option<String> {
+    let words: Vec<&str> = label
+        .split_whitespace()
+        .map(|w| w.trim_matches('"'))
+        .collect();
+    match words.as_slice() {
+        ["resource", kind, name] => Some(format!("{kind}.{name}")),
+        ["data", kind, name] => Some(format!("data.{kind}.{name}")),
+        ["module", name] => Some(format!("module.{name}")),
+        ["variable", name] => Some(format!("var.{name}")),
+        ["output", name] => Some(format!("output.{name}")),
+        _ => None,
+    }
+}
+
+/// The visibility of a definition in a data language: `addressable` for a Terraform block
+/// named by address, `data` otherwise.
+pub fn of_data(language: &str, node: Option<&Value>) -> &'static str {
+    let label = node
+        .and_then(|n| n.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if is_hcl(language) && terraform_address(label).is_some() {
+        ADDRESSABLE
+    } else {
+        DATA
+    }
+}
+
 fn script_language(language: &str) -> bool {
     matches!(
         language.to_lowercase().as_str(),
@@ -75,7 +117,7 @@ fn script_language(language: &str) -> bool {
 /// in `source`, a file in `language`.
 pub fn of(language: &str, name: &str, node: Option<&Value>, source: &str) -> &'static str {
     if is_data_language(language) {
-        return DATA;
+        return of_data(language, node);
     }
     let Some(line_index) = node
         .and_then(|n| n.get("position"))

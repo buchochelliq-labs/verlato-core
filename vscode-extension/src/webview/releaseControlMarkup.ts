@@ -527,12 +527,15 @@ function renderItem(
   const statusLabel = STATUS_LABELS[statusKey] ?? item.status;
   const edited = Boolean(item.edited_summary);
   const flags = group === "hidden" ? [] : semanticFlags(item);
-  const meta = [
-    item.area,
-    item.semver && item.semver !== "none" ? `${item.semver} change` : "",
-    commitCount > 1 ? plural(commitCount, "commit") : "",
-    `${Math.round(item.confidence * 100)}% confident`,
-  ].filter(Boolean);
+  const meta: { text: string; title?: string }[] = [
+    { text: item.area },
+    {
+      text: item.semver && item.semver !== "none" ? `${item.semver} change` : "",
+      title: item.bump_reason,
+    },
+    { text: commitCount > 1 ? plural(commitCount, "commit") : "" },
+    { text: `${Math.round(item.confidence * 100)}% confident` },
+  ].filter((entry) => entry.text);
   const primary = group === "hidden"
     ? `<button data-action="unhide" data-item="${id}" title="Put this change back into the notes">${renderIcon("eye")}Put back</button>`
     : `${item.status === "accepted" ? "" : `<button class="${group === "review" ? "primary" : ""}" data-action="accept" data-item="${id}" title="This line is right; include it as written">${renderIcon("check")}Approve</button>`}
@@ -568,7 +571,7 @@ function renderItem(
         </div>
       </details>
     </div>
-    <div class="item-meta">${meta.map((entry) => `<span>${escapeHtml(entry)}</span>`).join("")}</div>
+    <div class="item-meta">${meta.map((entry) => `<span${entry.title ? ` title="${escapeHtml(entry.title)}"` : ""}>${escapeHtml(entry.text)}</span>`).join("")}</div>
     ${renderSemanticEvidence(item)}
     ${renderChangesetCommits(item, commitsBySha, conventionalCommits, conventionalCommitErrors, modelBusy)}
   </article>`;

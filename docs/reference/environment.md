@@ -24,6 +24,7 @@ column).
 | `VERLATO_COMMIT_INTENT_INFERENCE` | `off` or `low-signal` | `verlato.commitIntentInference` |
 | `VERLATO_FEEDBACK_INCLUDE_TEXT` | `1` keeps summary text in feedback events | `verlato.feedbackIncludeText` |
 | `VERLATO_SUMMARY_STYLE` | `prose` (default) or `evidence`: how model-free summaries are written (`summary_style`) | |
+| `VERLATO_BUMP_REASONS` | `0` leaves out draft items' `bump_reason` and the `Major bump: …` sentence (overrides `changelog.bump_reasons`) | |
 | `VERLATO_SPLIT_PRS_BY_AREA` | `1`/`true` splits a PR into one item per area it touches, `0` keeps one item per PR (overrides `split_prs_by_area`) | |
 
 ## Models

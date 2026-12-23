@@ -81,9 +81,18 @@ fn render_sections(
                 // The summary is the release-note sentence; the title is already part of it.
                 // "Sentence (PR #12)." rather than "Sentence. (PR #12)".
                 let summary = item.content.summary.trim();
+                // A major item names the findings that make it major (issue #25).
+                let reason = changelog
+                    .bump_reasons()
+                    .then(|| crate::bump::major_findings_sentence(item, summary))
+                    .flatten()
+                    .map(|r| format!(" {r}"))
+                    .unwrap_or_default();
                 let line = match summary.strip_suffix('.') {
-                    Some(stem) if !source.is_empty() => format!("{stem}{source}.{suffix}"),
-                    _ => format!("{summary}{source}{suffix}"),
+                    Some(stem) if !source.is_empty() => {
+                        format!("{stem}{source}.{reason}{suffix}")
+                    }
+                    _ => format!("{summary}{source}{reason}{suffix}"),
                 };
                 lines.push(format!("- {line}"));
             } else if include_summary || !item.content.summary.is_empty() {
@@ -219,6 +228,9 @@ pub struct DraftItem {
     pub hidden: bool,
     pub semantic: Option<Value>,
     pub diff_engine: String,
+    /// Why the item bumps the version as much as it does (`changelog.bump_reasons`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bump_reason: Option<String>,
     /// The release-note fragments that wrote or extended this item.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fragments: Vec<String>,
@@ -410,6 +422,9 @@ fn build_sections(items: &[ChangeItem], changelog: &ChangelogConfig) -> Vec<Draf
                 "git".into()
             },
             semantic,
+            bump_reason: changelog
+                .bump_reasons()
+                .then(|| crate::bump::bump_reason(item)),
             fragments: crate::fragments::paths_of(&item.evidence.commit_signals),
         });
     }

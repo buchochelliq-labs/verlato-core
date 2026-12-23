@@ -226,12 +226,13 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
     // A PR's title says what it does: the symbols it added are evidence, not release-note text
     // (they stay in the item's evidence). Possible breaks are still named.
     let titled_pr = input.pr_number.is_some() && !vague;
-    let facts = Facts::from(
+    let mut facts = Facts::from(
         input.semantic,
         &description,
         !titled_pr && (vague || commit_type == Some("feat") || input.kind == "added"),
         !titled_pr,
     );
+    facts.breaking = breaking;
     let mut sentences: Vec<String> = Vec::new();
     // The PR description's first sentence: added after the title only where the whole line
     // still fits, so it never pushes a (possible) breaking-change warning out of it.
@@ -266,10 +267,10 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
             sentences.push(sentence(&clause));
         }
     }
-    if breaking {
+    if breaking && !facts.marks_break() {
         let first = sentences.remove(0);
         sentences.insert(0, before_period(&first, " (breaking change)"));
-    } else if facts.possible_break && !facts.marks_break() {
+    } else if !breaking && facts.possible_break && !facts.marks_break() {
         let last = sentences.pop().unwrap_or_default();
         sentences.push(before_period(&last, " (possible breaking change)"));
     }
@@ -486,6 +487,9 @@ struct Facts {
     extended: Vec<String>,
     added: Vec<String>,
     possible_break: bool,
+    /// The item is a breaking change: its API-break candidates are marked as breaking, not as
+    /// possibly breaking (issue #25).
+    breaking: bool,
     style_only: bool,
     refactor_only: bool,
 }
@@ -555,6 +559,7 @@ impl Facts {
         let quote = |list: Vec<String>| list.into_iter().map(|n| format!("`{n}`")).collect();
         Self {
             possible_break: !semantic.api_break_candidates().is_empty(),
+            breaking: false,
             renamed,
             removed: quote(names(&semantic.removed_symbols)),
             signature: quote(names(&semantic.signature_changes)),
@@ -595,7 +600,11 @@ impl Facts {
         .collect();
         if self.marks_break() {
             if let Some(last) = parts.last_mut() {
-                last.push_str(" (possible breaking change)");
+                last.push_str(if self.breaking {
+                    " (breaking change)"
+                } else {
+                    " (possible breaking change)"
+                });
             }
         }
         parts.extend(
@@ -726,6 +735,39 @@ mod tests {
         assert_eq!(
             note("Update task helpers", "changed", Some(&renamed)),
             "Updated task helpers. Renamed `open_tasks` to `pending` (possible breaking change)."
+        );
+    }
+
+    /// Issue #25: on a breaking item the marker sits on the findings that break callers, not
+    /// on the compatible addition after them, and it is not hedged.
+    #[test]
+    fn breaking_items_mark_their_breaking_findings() {
+        let mut model = evidence("additive");
+        model.renamed_symbols =
+            vec!["users.display_name -> users.full_name in physical/kernel.mfl".into()];
+        model.added_symbols = vec!["users.nickname in physical/kernel.mfl".into()];
+        assert_eq!(
+            note("wip", "breaking", Some(&model)),
+            "Renamed `users.display_name` to `users.full_name` (breaking change); added \
+             `users.nickname`."
+        );
+        assert_eq!(
+            note("feat!: rename the display name", "breaking", Some(&model)),
+            "Renamed the display name. Renamed `users.display_name` to `users.full_name` \
+             (breaking change); added `users.nickname`."
+        );
+        // Not breaking: the same findings stay possible breaks.
+        assert_eq!(
+            note("wip", "added", Some(&model)),
+            "Renamed `users.display_name` to `users.full_name` (possible breaking change); added \
+             `users.nickname`."
+        );
+        // Breaking without findings that break callers: the lead sentence carries the marker.
+        let mut added = evidence("additive");
+        added.added_symbols = vec!["users.nickname in physical/kernel.mfl".into()];
+        assert_eq!(
+            note("wip", "breaking", Some(&added)),
+            "Added `users.nickname` (breaking change)."
         );
     }
 

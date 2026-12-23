@@ -68,7 +68,8 @@ A possible API break is a change a caller can see. Each symbol the review names 
 | `private` | a `private`, `protected` or `#` member, a member of a class that isn't exported, a Python `_name` member | no |
 | `local` | a local variable or parameter | no |
 | `internal` | a module-level name that isn't exported; `pub(crate)` | no |
-| `data` | a Markdown heading, or a JSON, YAML or TOML key | no |
+| `addressable` | a Terraform `resource`, `data` source, `module`, `variable` or `output`, named by its address (`aws_instance.web`, `data.aws_ami.base`, `module.net`, `var.region`, `output.ip`) | yes |
+| `data` | a Markdown heading, a JSON, YAML or TOML key, or another HCL block (`locals`, nested blocks) | no |
 | (unknown) | other languages | yes, as before |
 
 On top of that, the repository decides what its API is:
@@ -83,6 +84,22 @@ On top of that, the repository decides what its API is:
 
 Symbols that are not API are kept in the evidence (`non_api_symbols` in the semantic block) and
 left out of the release-note sentence.
+
+### Renames in declarative sources
+
+Declarative sources are reviewed like code:
+
+- **Terraform:** blocks are named by the address Terraform uses, so a renamed resource reads
+  `Renamed `aws_instance.web` to `aws_instance.app` (possible breaking change)`. Terraform
+  destroys and recreates a renamed resource, and every reference to the old address breaks.
+- **Data models and other declarative parsers:** when the engine reports a definition whose
+  name changed as a modification rather than a rename (a renamed column of a data model, for
+  example), Verlato records it as a rename of that definition, with the same possible-break
+  signal as a renamed function.
+
+A possible break doesn't change the SemVer level on its own: like a renamed function, it caps
+the item's confidence so a reviewer decides. The item's `bump_reason` names it ("review:
+`aws_instance.web` renamed to `aws_instance.app` may break callers").
 
 ## What models see
 
