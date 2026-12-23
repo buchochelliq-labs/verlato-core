@@ -3,7 +3,17 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
-## Unreleased
+## 0.2.0-beta.3 (2026-12-23)
+
+The third pre-release: PyPI `verlato-core` 0.2.0b3 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.3`, and the VS Code extension 0.2.2 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.3 runtime).
+
+### Added
+- Draft items carry a `bump_reason`: why the item bumps the version as much as it does, from its kind,
+  what decided it (a Conventional Commit type, a label, the semantic review) and the findings that can
+  break callers. A major item whose sentence doesn't name those findings ends with `Major bump: …` in the
+  rendered notes. `changelog.bump_reasons: false` (or `VERLATO_BUMP_REASONS=0`) turns both off (#25).
 
 ### Changed
 - IntentumDiff 0.0.3b5 (core `05bbdab9`, parser bundle from `intentumdiff-python` 0.0.3b5). Files with
@@ -20,8 +30,18 @@ release notes Verlato drafted for itself while it was developed.
   new crate, `crates/model-kit`, with no Verlato prompts or wording, so other programs can use it.
   Verlato's settings, logs, schemas and audit hashes are unchanged; `verlato::providers` keeps its
   names, prompts and the stub and mock providers.
+- Dependencies: `shlex` 2.0.1 and `sha2` 0.11.3 (audit hashes unchanged); the extension builds with
+  TypeScript 7.
 
 ### Fixed
+- Renames in declarative sources are possible API breaks (#23). Terraform blocks are named by their
+  address (`aws_instance.web`, `data.aws_ami.base`, `module.net`, `var.region`, `output.ip`), so renamed,
+  added and removed resources, data sources, modules, variables and outputs are symbols, and they count
+  as API instead of data keys. A modification that changes a definition's name, as the engine reports a
+  renamed data-model column, is a rename.
+- A breaking item's sentence marks the findings that break callers `(breaking change)`, instead of
+  marking them `(possible breaking change)` and putting `(breaking change)` after a compatible addition
+  (#25).
 - Cached semantic reviews are keyed by the parser bundle too: a fingerprint of
   `parser_manifest.json` and every `.wasm` joins the cache key, so adding, upgrading or rebuilding a
   parser re-reviews the commits instead of serving the old review. `doctor engine` reports it as
@@ -141,12 +161,32 @@ Pre-Release on the Visual Studio Marketplace and Open VSX (it downloads the 0.2.
 - Verlato is now licensed under Apache-2.0 (previously MIT), and the repository is `buchochelliq-labs/verlato-core`.
 - Verlato is now a native (Rust) program, with the IntentumDiff engine linked in-process. The Python
   implementation is retired; every command, the editor service and the MCP server run natively.
-- The `verlato` Python package is a thin wrapper over the native runtime (PyO3 bindings, abi3 wheels for
+- The Python package is published as `verlato-core` (`pip install verlato-core`; the command and the
+  module are still `verlato`). It is a thin wrapper over the native runtime (PyO3 bindings, abi3 wheels for
   CPython 3.12+). It ships the IntentumDiff parser bundle and has no runtime dependencies
   (`intentumdiff-python` and `fastmcp` are no longer needed).
 - Unknown commands are usage errors (exit code 2) instead of being handed to `verlato-py`.
+- The VS Code extension (0.2.0, publisher `buchochelliq-labs`) is published to the Visual Studio
+  Marketplace and Open VSX. When it finds no matching `verlato`, it downloads the native runtime for
+  its platform from the GitHub release of its version and verifies it against `SHA256SUMS`
+  (`verlato.runtime.autoDownload`, command **Verlato: Download Runtime**).
+- IntentumDiff 0.0.3 (core `1c4bdbc5`, parser bundle from `intentumdiff-python` 0.0.3b1). Verlato
+  drops the workarounds for the engine gaps 0.0.3 fixed (core#297, #298, #299, #300, #301, #250):
+  - Signature changes come from the engine's `CHANGE_SIGNATURE`, so a new required parameter is now
+    detected; an appended optional parameter is still a compatible ("extended") change. A
+    signature change is behavioural, not a refactoring.
+  - A modified statement's semantic-diff edit carries the engine's own change text (`old -> new`)
+    instead of the `before`/`after` snippets Verlato sliced from the sources; added and deleted
+    nodes keep their source snippet. Moves inside a modified statement are left to the engine.
+  - A file whose review the engine reports as `incomplete` is recorded as unreviewed, never as a
+    clean review; a file over the size limits is recorded as `too_large` instead of `no_parser`.
 
 ### Added
+- Cross-file move/rename detection runs natively (`semantic_cross_file`, `VERLATO_SEMANTIC_CROSS_FILE`,
+  VS Code `verlato.semanticCrossFile`, which had no effect before). It is opt-in: it roughly doubles
+  review time.
+- `semantic_max_nodes` (`VERLATO_SEMANTIC_MAX_NODES`) raises the engine's size limit so very large
+  files are reviewed.
 - A documentation site (Zensical, `mkdocs.yml`, published to GitHub Pages): getting started, a user guide
   from the CLI to the VS Code extension, a reference (CLI, `verlato.json`, environment variables, service
   and MCP protocol, Python API, output formats) and a technical guide. The CLI reference is generated
@@ -158,10 +198,10 @@ Pre-Release on the Visual Studio Marketplace and Open VSX (it downloads the 0.2.
 - Release bundles on GitHub Releases: `verlato-v<version>-<target>.tar.gz` (`.zip` on Windows) with the
   `verlato` executable and the parser bundle in `wasm/`, plus `SHA256SUMS`. Usable from the VS Code extension
   via `verlato.cliPath`.
-- Releases are made with rab (`rab.yml`, `.github/workflows/release.yml`); see [Releasing](technical/releasing.md).
+- Releases are made with rab (`rab.yml`, `.github/workflows/release.yml`); see `docs/technical/releasing.md`.
 - Extension points for embedding binaries (`verlato::cli::run_with` and `verlato::extensions`): forge adapters,
   model providers, a policy hook, event sinks, extra subcommands and service methods. Verlato is open core; see
-  [Open core](open-core.md).
+  `docs/open-core.md`.
 
 ### Removed
 - The `verlato-py` command, `VERLATO_PYTHON_CLI`/`VERLATO_TRACE_DELEGATION`, the `mcp` extra, and

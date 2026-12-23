@@ -1,4 +1,8 @@
-## Unreleased
+## 0.2.0-beta.3 (2026-12-23)
+
+The third pre-release: PyPI `verlato-core` 0.2.0b3 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.3`, and the VS Code extension 0.2.2 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.3 runtime).
 
 ### Added
 - Draft items carry a `bump_reason`: why the item bumps the version as much as it does, from its kind,
@@ -21,6 +25,8 @@
   new crate, `crates/model-kit`, with no Verlato prompts or wording, so other programs can use it.
   Verlato's settings, logs, schemas and audit hashes are unchanged; `verlato::providers` keeps its
   names, prompts and the stub and mock providers.
+- Dependencies: `shlex` 2.0.1 and `sha2` 0.11.3 (audit hashes unchanged); the extension builds with
+  TypeScript 7.
 
 ### Fixed
 - Renames in declarative sources are possible API breaks (#23). Terraform blocks are named by their
