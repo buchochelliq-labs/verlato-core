@@ -18,6 +18,19 @@ review are routed to **needs-review**.
 
 ![Drafting, reviewing and writing release notes in the Release Notes view](media/workflow.gif)
 
+## What's new in 0.2.2
+
+- **First releases:** in a repository with no tags yet, **Since** offers **Start of history**,
+  and a small untagged repository starts there, so the first commit is no longer left out.
+- **Why a change is major:** hover over a change's **major change** label to see why it bumps
+  the version that much, and which findings break callers.
+- **Terraform and data models:** renamed resources, data sources, modules, variables, outputs
+  and model columns are flagged as possible breaking changes for review, instead of reading as
+  "Updated main.tf."
+- **IntentumDiff 0.0.3b5:** files without a parser are reviewed as text, and renames and moves
+  in declarative files are recognised more often. Cached reviews are redone when the parsers
+  change.
+
 ## What's new in 0.2.1
 
 - **Redesigned around draft, review, write.** A first-run screen with one **Draft release
@@ -57,7 +70,7 @@ for more before-and-after examples.
 - Verlato's own colours by default; set `verlato.appearance` to `editor` to follow your VS Code
   theme, light or dark.
 
-> **Pre-Release.** Verlato 0.2.1 is a pre-release (it runs Verlato 0.2.0-beta.2). Choose
+> **Pre-Release.** Verlato 0.2.2 is a pre-release (it runs Verlato 0.2.0-beta.3). Choose
 > *Install Pre-Release Version* on this page.
 
 ## Requirements
