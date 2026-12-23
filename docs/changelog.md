@@ -3,6 +3,23 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
+## Unreleased
+
+### Added
+- `verlato handoff` prints a release handoff note for a range (`--base`/`--head`) or a pull request
+  (`--pr`), as Markdown or JSON (`--format json`, `verlato.handoff.v1`): what the change is (summary,
+  changesets, packages touched, breaking changes, fragments, and the publish tag and target from
+  `rab.yml`) and the pull request's state (head SHA, mergeable, merge state, review decision, unresolved
+  review threads, the head's check runs, the remaining visible blocker). State comes only from the
+  read-only GitHub lookup or from the caller (`--state-file`, `--field id=value`, `--validation`); a
+  field with no source is `unknown`, and `--check` exits 1 when a required field is. The fields and
+  labels come from `handoff` in `verlato.json`; the note starts with `<!-- verlato-handoff:<head sha> -->`
+  so a workflow can find and update the comment it posted. Verlato only prints the note: the guide has an
+  example workflow that posts it (#62).
+- A release-note fragment can be written as a changelog section with no front matter: a heading that
+  names the section (`### Fixed`), then one entry per list item. Each entry is a standalone item in that
+  section. Before, such a file became one entry whose text began with the heading (#62).
+
 ## 0.2.0-beta.3 (2026-12-23)
 
 The third pre-release: PyPI `verlato-core` 0.2.0b3 (`pip install --pre verlato-core`), GitHub Releases

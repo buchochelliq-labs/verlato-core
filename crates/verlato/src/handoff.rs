@@ -941,11 +941,26 @@ impl Context {
             "unresolved_review_threads",
             forge.unresolved_threads.map(|n| n.to_string()),
         );
+        let local_head = git
+            .run(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
+            .ok()
+            .map(|sha| sha.trim().to_owned());
+        if let (Some(remote), Some(local)) = (&forge.head_sha, &local_head) {
+            if remote != local {
+                notes.push(format!(
+                    "{head} is {}, not the pull request's head {}: the change fields describe \
+                     the local range. Check out the pull request's head (or pass --head) to \
+                     describe exactly what it holds.",
+                    &local[..local.len().min(12)],
+                    &remote[..remote.len().min(12)]
+                ));
+            }
+        }
         if request.pr.is_none() {
             // A range's head is what git says it is. With --pr the checkout may be the merge
             // commit, so the head SHA comes from the forge or the caller only.
-            if let Ok(sha) = git.run(&["rev-parse", "--verify", &format!("{head}^{{commit}}")]) {
-                state.insert("head_sha", (sha.trim().to_owned(), "git"));
+            if let Some(sha) = &local_head {
+                state.insert("head_sha", (sha.clone(), "git"));
             }
         }
 

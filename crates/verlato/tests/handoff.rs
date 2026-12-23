@@ -308,6 +308,8 @@ fn a_clean_pull_request() {
     );
     assert!(!note.contains("###"), "{note}");
 
+    assert_eq!(stderr(&output), "");
+
     // Core only reads: two GETs and the review query, nothing else.
     let mut requests = forge.requests();
     requests.sort();
@@ -534,6 +536,15 @@ fn a_failed_lookup_guesses_nothing() {
     ] {
         assert_eq!(line(&note, label), format!("- {label} unknown"));
     }
+    // The local head is not the pull request's: said, not hidden.
+    repo.git(&["checkout", "-q", "main"]);
+    let stale = repo.verlato(&["handoff", "--pr", "7", "--base", "main"], &forge.env());
+    assert!(
+        stderr(&stale).contains("not the pull request's head"),
+        "{}",
+        stderr(&stale)
+    );
+    assert_eq!(line(&stdout(&stale), "Changesets:"), "- Changesets: 0");
     let errors = stderr(&output);
     assert!(errors.contains("has not computed"), "{errors}");
     assert!(

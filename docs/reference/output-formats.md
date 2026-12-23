@@ -155,7 +155,8 @@ semantic review: …]`, and the range is printed once above the sections (`Range
 | `reconcile` | `{"unpublished": [...items], "count": n}` |
 | `draft apply` | `{"target", "path", "format", "action", "bytes_written"}`; `action` is `create`, `insert`, `replace` or `prepend` for a changelog (`replace` for other formats), and `fragments: {"action": "deleted", "archived" or "kept", "paths"}` is added when release-note fragments were used |
 | `fragment new` | the fragment written: `path`, `section`, `pr`, `commit`, `breaking`, `mode`, `text` |
-| `fragment list` | an array of fragments, as `fragment new` prints them |
+| `fragment list` | an array of fragments, as `fragment new` prints them; a file written as a section with several entries is one fragment per entry, the later ones with `entry` (1, 2, ...) |
+| `handoff --format json` | [the handoff document](#the-handoff-document) |
 | `draft review` | the updated change item |
 | `draft suggest --preview` | the run (`provider`, `privacy`, `strategy`, `tone`, `performance`, `batch_count`, ...) and per-item `items` with candidates, evidence and the audit record |
 | `draft prompt` | the prompt, evidence, privacy record and audit (`ai_request`) for one item |
@@ -167,6 +168,47 @@ semantic review: …]`, and the range is printed once above the sections (`Range
 | `doctor engine` | engine availability |
 | `doctor ollama` | `schema: "ollama_doctor.v1"` |
 | `doctor model` | `schema: "model_doctor.v1"` |
+
+## The handoff document
+
+`verlato handoff --format json` ([Release handoff notes](../guide/handoff.md)):
+
+```json
+{
+  "schema": "verlato.handoff.v1",
+  "title": "Release handoff",
+  "base_ref": "origin/main",
+  "head_ref": "HEAD",
+  "pr": 1234,
+  "marker": "<!-- verlato-handoff:9f3c2e1b6a7d4c0e8b5a1f2d3c4b5a69788796a5 -->",
+  "fields": [
+    {"field": "mergeable", "label": "Mergeable:", "value": "MERGEABLE",
+     "source": "github", "required": true, "unknown": false},
+    {"field": "review_decision", "label": "Review decision:", "value": "unknown",
+     "source": null, "required": true, "unknown": true}
+  ],
+  "unknown_required": ["review_decision"],
+  "changesets": [
+    {"id": "ci_…", "title": "…", "summary": "…", "kind": "fixed", "semver": "patch",
+     "pr_number": 12, "breaking": false}
+  ],
+  "packages": ["demo-cli"],
+  "fragments": ["changelog.d/2026-12-01-empty-board-export.md"],
+  "checks": {"passed": 24, "skipped": 13, "failed": 0, "pending": 0, "failing": []},
+  "notes": [],
+  "markdown": "<!-- verlato-handoff:… -->\n## Release handoff\n\n- …\n"
+}
+```
+
+- `fields` are the configured fields, in order. `source` says where a value came from:
+  `flag` (`--field`, `--validation`), `state-file`, `config` (`handoff.values`), `github` (the
+  read-only lookup), `git`, `verlato` (the draft), `rab`, `manifests` or `derived` (computed
+  from other fields); it is `null` when the field is `unknown`.
+- `unknown_required` lists the required fields that are unknown; `--check` exits 1 when it is
+  not empty.
+- `checks` is `null` when no check runs were read; `failing` names the failed runs.
+- `notes` says why state is unknown; the command line prints them on stderr.
+- `markdown` is exactly what the Markdown format prints.
 
 ## Stderr lines
 
