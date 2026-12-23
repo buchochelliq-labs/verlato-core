@@ -647,6 +647,35 @@ impl GitHubApi {
         Ok(runs)
     }
 
+    /// The workflow runs of a commit (read-only), every page. Needs `actions: read` where the
+    /// repository is private.
+    pub fn workflow_runs(&self, sha: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+        let path = format!("/repos/{}/actions/runs", self.repo);
+        let mut runs = Vec::new();
+        for page in 1..=20 {
+            let data = self.request_json(
+                &path,
+                &[
+                    ("head_sha", sha.to_owned()),
+                    ("page", page.to_string()),
+                    ("per_page", "100".into()),
+                ],
+            )?;
+            let items = data
+                .get("workflow_runs")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Expected workflow_runs in the payload for {path}")
+                })?;
+            let full = items.len() >= 100;
+            runs.extend(items.iter().cloned());
+            if !full {
+                break;
+            }
+        }
+        Ok(runs)
+    }
+
     /// A pull request's review decision and its review threads' resolved flags, read with one
     /// GraphQL **query** per 100 threads (the REST API has neither). Returns
     /// `(review decision or None when no review is required, unresolved threads, all threads)`.
