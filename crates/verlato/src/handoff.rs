@@ -483,6 +483,9 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
     };
     let Ok(listing) = git.run(&[
         "diff",
+        // NUL between names, and none quoted: Git quotes a name with a non-ASCII
+        // character (`"changelog.d/s\303\251curit\303\251.md"`) in its line output.
+        "-z",
         "--name-only",
         "--diff-filter=AMR",
         &base,
@@ -493,8 +496,8 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
         return Vec::new();
     };
     let mut paths: Vec<String> = listing
-        .lines()
-        .map(str::trim)
+        .split('\0')
+        .filter(|path| !path.is_empty())
         .filter(|path| {
             let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
             // As `fragments::load`: Markdown files directly in the directory, no README.

@@ -802,6 +802,40 @@ fn fragments_are_scoped_to_the_range_and_read_at_the_head() {
     assert_eq!(titles, ["fix: export an empty board"]);
 }
 
+/// A fragment whose file name has a non-ASCII character is one of the range's: Git quotes
+/// such a name in its line output, and the names are read NUL-separated, unquoted.
+#[test]
+fn a_fragment_with_a_non_ascii_name_is_in_the_ranges_fragments() {
+    let repo = Repo::new();
+    repo.write(
+        "changelog.d/2026-12-03-sécurité.md",
+        "---\nsection: removed\nbreaking: true\n---\nThe unsigned import is gone.\n",
+    );
+    repo.commit("chore: note the removal");
+    let output = repo.verlato(&["handoff", "--base", "main", "--format", "json"], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let document: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(
+        document["fragments"],
+        json!([
+            "changelog.d/2026-12-01-empty-board-export.md",
+            "changelog.d/2026-12-03-sécurité.md"
+        ])
+    );
+    let text = document.to_string();
+    assert!(text.contains("The unsigned import is gone."), "{document}");
+    let breaking = document["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["field"] == "breaking")
+        .unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(breaking, "none", "{document}");
+}
+
 /// The fragment directory may be configured as `./changelog.d` (or with a trailing `/`):
 /// Git lists its files without the `./`, and the range's fragments are found all the same.
 #[test]
