@@ -15,7 +15,9 @@ release notes Verlato drafted for itself while it was developed.
   field with no source is `unknown`, and `--check` exits 1 when a required field is. The fields and
   labels come from `handoff` in `verlato.json`; the note starts with `<!-- verlato-handoff:<head sha> -->`
   so a workflow can find and update the comment it posted. Verlato only prints the note: the guide has an
-  example workflow that posts it (#62).
+  example workflow that posts it. The change fields describe the range as committed at `--head`: only
+  the fragments the range adds or changes are applied, read at the head and not from the checkout, and a
+  `rab.yml` package with no `paths` ships its manifest's directory, as in rab (#62).
 - A release-note fragment can be written as a changelog section with no front matter: a heading that
   names the section (`### Fixed`), then one entry per list item. Each entry is a standalone item in that
   section. Before, such a file became one entry whose text began with the heading (#62).

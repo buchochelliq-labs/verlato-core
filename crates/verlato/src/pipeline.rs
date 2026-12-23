@@ -363,12 +363,14 @@ impl Context {
     }
 
     /// Draft and review candidates (ports `_detect_review_candidates`): with a requested model
-    /// provider they are classified with model assists, as a scan would.
+    /// provider they are classified with model assists, as a scan would. `fragments` are the
+    /// fragments to apply; `None` loads the ones in the working directory.
     fn review_candidates(
         &self,
         base: &str,
         head: &str,
         model: Option<&ModelRequest>,
+        fragments: Option<&[crate::fragments::Fragment]>,
     ) -> Result<Vec<ChangeItem>> {
         let default = ModelRequest::default();
         let request = model.unwrap_or(&default);
@@ -395,8 +397,10 @@ impl Context {
                 false,
             )
         }?;
-        let fragments = self.fragments()?;
-        crate::fragments::apply(&mut items, &fragments, base, head);
+        match fragments {
+            Some(fragments) => crate::fragments::apply(&mut items, fragments, base, head),
+            None => crate::fragments::apply(&mut items, &self.fragments()?, base, head),
+        }
         Ok(items)
     }
 
@@ -547,12 +551,37 @@ impl Context {
         include_provenance: bool,
         model: Option<&ModelRequest>,
     ) -> Result<DraftDocument> {
+        self.build_draft_with_fragments(
+            base,
+            head,
+            version,
+            include_confidence,
+            include_provenance,
+            model,
+            None,
+        )
+    }
+
+    /// [`Context::build_draft`] with the fragments to apply given by the caller instead of
+    /// loaded from the working directory: for a draft of a revision that is not the checkout
+    /// (`verlato handoff`), whose fragments are the ones committed in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_draft_with_fragments(
+        &self,
+        base: &str,
+        head: &str,
+        version: &str,
+        include_confidence: bool,
+        include_provenance: bool,
+        model: Option<&ModelRequest>,
+        fragments: Option<&[crate::fragments::Fragment]>,
+    ) -> Result<DraftDocument> {
         trace_progress(
             "draft_detecting_changes",
             "Detecting draft changes",
             json!({"detail": format!("{base}..{head}")}),
         );
-        let detected = self.review_candidates(base, head, model)?;
+        let detected = self.review_candidates(base, head, model, fragments)?;
         let items = self.merge_review_state(detected)?;
         trace_progress(
             "draft_rendering",
@@ -653,7 +682,7 @@ impl Context {
                 bail!("Unsupported review status: {status}");
             }
         }
-        let candidates = self.review_candidates(base, head, model)?;
+        let candidates = self.review_candidates(base, head, model, None)?;
         let candidate = candidates
             .into_iter()
             .find(|item| item.id == item_id)

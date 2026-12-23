@@ -322,7 +322,9 @@ struct RabPackage {
     paths: Vec<String>,
 }
 
-/// The packages of a `rab.yml` (`packages:` with `name`, `registry`, `version`, `tag`, `paths`).
+/// The packages of a `rab.yml` (`packages:` with `name`, `registry`, `manifest`, `version`,
+/// `tag`, `paths`). A package with no `paths` (or an empty list) ships its manifest's
+/// directory, as rab's own `Package.shipped` says.
 fn rab_packages(source: &str) -> Result<Vec<RabPackage>> {
     let document: serde_yaml::Value =
         serde_yaml::from_str(source).context("Unable to parse rab.yml")?;
@@ -346,11 +348,21 @@ fn rab_packages(source: &str) -> Result<Vec<RabPackage>> {
                     .replace("{name}", &name)
                     .replace("{version}", &version)
             });
-            let paths = package
+            let mut paths: Vec<String> = package
                 .get("paths")
                 .and_then(|p| p.as_sequence())
                 .map(|paths| paths.iter().filter_map(|p| text(Some(p))).collect())
                 .unwrap_or_default();
+            if paths.is_empty() {
+                // rab's fallback: everything under the manifest's directory.
+                if let Some(manifest) = text(package.get("manifest")).filter(|m| !m.is_empty()) {
+                    let manifest = manifest.trim_start_matches("./");
+                    paths.push(match manifest.rsplit_once('/') {
+                        Some((directory, _)) if !directory.is_empty() => format!("{directory}/**"),
+                        _ => "**".to_owned(),
+                    });
+                }
+            }
             Some(RabPackage {
                 registry: text(package.get("registry")).filter(|r| !r.is_empty()),
                 name,
@@ -447,8 +459,23 @@ fn manifest_packages(git: &Git, head: &str, files: &[String]) -> Vec<String> {
 }
 
 /// The fragment files the range adds or changes.
+/// `directory` as Git names paths: relative to the repository, with `/` between its parts
+/// and no `./` or trailing `/` (`./changelog.d/` is `changelog.d`; `.` is the root, empty).
+fn repository_relative(directory: &str) -> String {
+    directory
+        .replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec<String> {
-    let directory = directory.trim_end_matches('/');
+    // The configuration takes `./changelog.d` as well as `changelog.d`; Git lists the
+    // files without the `./`, so the prefix they are matched against has none either.
+    let directory = repository_relative(directory);
+    let directory = directory.as_str();
+    let pathspec = if directory.is_empty() { "." } else { directory };
     let base = if crate::git::is_root_base(base) {
         git.empty_tree()
     } else {
@@ -456,24 +483,31 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
     };
     let Ok(listing) = git.run(&[
         "diff",
+        // NUL between names, and none quoted: Git quotes a name with a non-ASCII
+        // character (`"changelog.d/s\303\251curit\303\251.md"`) in its line output.
+        "-z",
         "--name-only",
         "--diff-filter=AMR",
         &base,
         head,
         "--",
-        directory,
+        pathspec,
     ]) else {
         return Vec::new();
     };
     let mut paths: Vec<String> = listing
-        .lines()
-        .map(str::trim)
+        .split('\0')
+        .filter(|path| !path.is_empty())
         .filter(|path| {
             let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
             // As `fragments::load`: Markdown files directly in the directory, no README.
-            path.strip_prefix(directory)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| !rest.contains('/'))
+            let rest = if directory.is_empty() {
+                Some(*path)
+            } else {
+                path.strip_prefix(directory)
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            rest.is_some_and(|rest| !rest.contains('/'))
                 && name.ends_with(".md")
                 && !name.starts_with('.')
                 && name != "readme.md"
@@ -483,6 +517,24 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
         .collect();
     paths.sort();
     paths
+}
+
+/// The fragments of `paths` as committed at `head`: what the range's fragment files say in
+/// the revision the note describes, whatever the working directory holds.
+fn fragments_at(
+    git: &Git,
+    head: &str,
+    paths: &[String],
+) -> Result<Vec<crate::fragments::Fragment>> {
+    let mut fragments = Vec::new();
+    for path in paths {
+        let source = git
+            .run(&["show", &format!("{head}:{path}")])
+            .with_context(|| format!("Unable to read fragment {path} at {head}"))?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fragments.extend(crate::fragments::parse_entries(path, name, &source)?);
+    }
+    Ok(fragments)
 }
 
 fn visible_items(document: &DraftDocument) -> Vec<&DraftItem> {
@@ -803,8 +855,25 @@ impl Context {
         };
         let head = request.head.clone();
 
-        // Change fields: Verlato's own evidence, no model.
-        let document = self.build_draft(&base, &head, "Unreleased", false, false, None)?;
+        // Change fields: Verlato's own evidence, no model. The fragments that shape the draft
+        // are the ones the range adds or changes, read at `head`: a fragment that is only in
+        // the checkout, or that an earlier range added, is not part of this change.
+        let fragments = fragments_in_range(
+            &git,
+            &base,
+            &head,
+            &self.config.changelog.fragments.directory,
+        );
+        let committed = fragments_at(&git, &head, &fragments)?;
+        let document = self.build_draft_with_fragments(
+            &base,
+            &head,
+            "Unreleased",
+            false,
+            false,
+            None,
+            Some(&committed),
+        )?;
         let visible = visible_items(&document);
         let changesets: Vec<HandoffChangeset> = visible
             .iter()
@@ -826,12 +895,6 @@ impl Context {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let fragments = fragments_in_range(
-            &git,
-            &base,
-            &head,
-            &self.config.changelog.fragments.directory,
-        );
 
         let rab = match git.run(&["show", &format!("{head}:rab.yml")]) {
             Ok(source) => Some(rab_packages(&source)?),
@@ -1261,6 +1324,50 @@ mod tests {
         // `*` does not cross a directory.
         assert!(touched(&["docs/guide/cli.md", "LICENSE"]).is_empty());
         assert!(rab_packages("sites: []\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fragment_directory_is_named_as_git_names_paths() {
+        for (configured, relative) in [
+            ("changelog.d", "changelog.d"),
+            ("./changelog.d", "changelog.d"),
+            ("changelog.d/", "changelog.d"),
+            ("./docs//notes/./", "docs/notes"),
+            (".\\changes", "changes"),
+            (".", ""),
+            ("./", ""),
+        ] {
+            assert_eq!(repository_relative(configured), relative, "{configured}");
+        }
+    }
+
+    #[test]
+    fn a_rab_package_without_paths_ships_its_manifest_directory() {
+        // rab's `Package.shipped`: `paths`, else the manifest's directory.
+        let packages = rab_packages(
+            "packages:\n  - name: nested\n    manifest: crates/demo/Cargo.toml\n    version: \"1.0.0\"\n  - name: emptied\n    manifest: site/package.json\n    version: \"1.0.0\"\n    paths: []\n  - name: root\n    manifest: pyproject.toml\n    version: \"1.0.0\"\n  - name: listed\n    manifest: tools/Cargo.toml\n    version: \"1.0.0\"\n    paths: [\"docs/**\"]\n  - name: nowhere\n    version: \"1.0.0\"\n",
+        )
+        .unwrap();
+        let paths: Vec<&[String]> = packages.iter().map(|p| p.paths.as_slice()).collect();
+        assert_eq!(paths[0], ["crates/demo/**"]);
+        assert_eq!(paths[1], ["site/**"]);
+        assert_eq!(paths[2], ["**"]);
+        // Given paths are kept as they are: the manifest's directory is not added.
+        assert_eq!(paths[3], ["docs/**"]);
+        // No paths and no manifest: nothing to fall back to.
+        assert!(paths[4].is_empty());
+        let touched = |files: &[&str]| -> Vec<String> {
+            let files: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
+            rab_touched(&packages, &files)
+                .unwrap()
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        };
+        assert_eq!(touched(&["crates/demo/src/lib.rs"]), ["nested", "root"]);
+        assert_eq!(touched(&["site/src/app/main.ts"]), ["emptied", "root"]);
+        assert_eq!(touched(&["tools/src/main.rs"]), ["root"]);
+        assert_eq!(touched(&["README.md"]), ["root"]);
     }
 
     #[test]
