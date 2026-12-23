@@ -802,6 +802,35 @@ fn fragments_are_scoped_to_the_range_and_read_at_the_head() {
     assert_eq!(titles, ["fix: export an empty board"]);
 }
 
+/// The fragment directory may be configured as `./changelog.d` (or with a trailing `/`):
+/// Git lists its files without the `./`, and the range's fragments are found all the same.
+#[test]
+fn a_fragment_directory_written_with_a_dot_slash_finds_the_ranges_fragments() {
+    let repo = Repo::new();
+    let handoff = |repo: &Repo| -> Value {
+        let output = repo.verlato(&["handoff", "--base", "main", "--format", "json"], &[]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        serde_json::from_str(&stdout(&output)).unwrap()
+    };
+    let plain = handoff(&repo);
+    assert_eq!(
+        plain["fragments"],
+        json!(["changelog.d/2026-12-01-empty-board-export.md"])
+    );
+    for directory in ["./changelog.d", "changelog.d/", "./changelog.d/"] {
+        repo.write(
+            "verlato.json",
+            &format!(
+                r#"{{"diff_engine": "git", "changelog": {{"fragments": {{"directory": "{directory}"}}}}}}"#
+            ),
+        );
+        let dotted = handoff(&repo);
+        assert_eq!(dotted["fragments"], plain["fragments"], "{directory}");
+        assert_eq!(dotted["changesets"], plain["changesets"], "{directory}");
+        assert_eq!(dotted["fields"], plain["fields"], "{directory}");
+    }
+}
+
 /// A `rab.yml` package without `paths` (or with an empty list) ships its manifest's
 /// directory, as rab's own `Package.shipped` says: a change there touches the package.
 #[test]

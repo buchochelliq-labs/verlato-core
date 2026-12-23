@@ -459,8 +459,23 @@ fn manifest_packages(git: &Git, head: &str, files: &[String]) -> Vec<String> {
 }
 
 /// The fragment files the range adds or changes.
+/// `directory` as Git names paths: relative to the repository, with `/` between its parts
+/// and no `./` or trailing `/` (`./changelog.d/` is `changelog.d`; `.` is the root, empty).
+fn repository_relative(directory: &str) -> String {
+    directory
+        .replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec<String> {
-    let directory = directory.trim_end_matches('/');
+    // The configuration takes `./changelog.d` as well as `changelog.d`; Git lists the
+    // files without the `./`, so the prefix they are matched against has none either.
+    let directory = repository_relative(directory);
+    let directory = directory.as_str();
+    let pathspec = if directory.is_empty() { "." } else { directory };
     let base = if crate::git::is_root_base(base) {
         git.empty_tree()
     } else {
@@ -473,7 +488,7 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
         &base,
         head,
         "--",
-        directory,
+        pathspec,
     ]) else {
         return Vec::new();
     };
@@ -483,9 +498,13 @@ fn fragments_in_range(git: &Git, base: &str, head: &str, directory: &str) -> Vec
         .filter(|path| {
             let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
             // As `fragments::load`: Markdown files directly in the directory, no README.
-            path.strip_prefix(directory)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| !rest.contains('/'))
+            let rest = if directory.is_empty() {
+                Some(*path)
+            } else {
+                path.strip_prefix(directory)
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            rest.is_some_and(|rest| !rest.contains('/'))
                 && name.ends_with(".md")
                 && !name.starts_with('.')
                 && name != "readme.md"
@@ -1302,6 +1321,21 @@ mod tests {
         // `*` does not cross a directory.
         assert!(touched(&["docs/guide/cli.md", "LICENSE"]).is_empty());
         assert!(rab_packages("sites: []\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fragment_directory_is_named_as_git_names_paths() {
+        for (configured, relative) in [
+            ("changelog.d", "changelog.d"),
+            ("./changelog.d", "changelog.d"),
+            ("changelog.d/", "changelog.d"),
+            ("./docs//notes/./", "docs/notes"),
+            (".\\changes", "changes"),
+            (".", ""),
+            ("./", ""),
+        ] {
+            assert_eq!(repository_relative(configured), relative, "{configured}");
+        }
     }
 
     #[test]
