@@ -14,8 +14,8 @@
 # on Linux, macOS and Windows (Git Bash).
 set -euo pipefail
 
-WHEEL_URL="https://files.pythonhosted.org/packages/88/11/d2e69791dfbfc54ecec56ea5d3b2c5a18929e3da4003218a7ea7ffb576c7/intentumdiff_python-0.0.3b2-py3-none-manylinux_2_39_x86_64.whl"
-WHEEL_SHA256="af0358a96a58a5c54b5f4daa105ecbc1343c35e5322cb5cf8595a13c4adbe29c"
+WHEEL_URL="https://files.pythonhosted.org/packages/c1/bb/e95c2e971ae59c95d081537483375110af5c3859e846827a9f992190dd8e/intentumdiff_python-0.0.3b5-py3-none-manylinux_2_39_x86_64.whl"
+WHEEL_SHA256="677e19a1bf3befeb25ec39000c147f4987dab252fe58327c11e986f8aeaf3dec"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:-$repo_root/target/release/wasm}"
@@ -23,7 +23,7 @@ python="$("$repo_root/scripts/find_python.sh")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-echo "Downloading IntentumDiff 0.0.3b2 parser bundle..." >&2
+echo "Downloading IntentumDiff 0.0.3b5 parser bundle..." >&2
 curl -fsSL --retry 3 "$WHEEL_URL" -o "$work/intentumdiff.whl"
 
 "$python" - "$work/intentumdiff.whl" "$WHEEL_SHA256" "$dest" <<'PY'

@@ -15,7 +15,7 @@ import {
 } from "../client/types";
 import { McpServerController, notRunningStatus } from "../mcpServer";
 import { type NotificationAction, handleNotificationAction, showErrorNotification, showSuccessNotification } from "../notifications";
-import { buildReleaseControlHtml } from "./releaseControlMarkup";
+import { ROOT_BASE, buildReleaseControlHtml } from "./releaseControlMarkup";
 import { PreviewPanel } from "./previewPanel";
 
 const SUGGESTION_CACHE_WARM_DELAY_MS = 100;
@@ -421,9 +421,9 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       if (this.range.base === "HEAD~10" && overview.tags[0]?.name) {
         this.range = { ...this.range, base: overview.tags[0].name };
       } else if (this.range.base === "HEAD~10" && overview.commits.length > 0 && overview.commits.length <= 10) {
-        // A young repository has no tag and fewer than ten commits: start at its first commit
-        // instead of a ref that does not exist.
-        this.range = { ...this.range, base: overview.commits[overview.commits.length - 1].sha };
+        // A young repository has no tag and ten commits or fewer: start at the beginning of
+        // history, so the first commit's changes are in the notes too (`(root)`, --from-root).
+        this.range = { ...this.range, base: ROOT_BASE };
       }
       if (announce) {
         this.statusMessage = `Up to date: ${overview.tags.length} ${overview.tags.length === 1 ? "tag" : "tags"}, ${overview.branches.length} ${overview.branches.length === 1 ? "branch" : "branches"}, ${overview.commits.length} recent ${overview.commits.length === 1 ? "commit" : "commits"}.`;

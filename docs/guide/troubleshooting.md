@@ -9,8 +9,9 @@ verlato doctor engine
 ```
 
 Reports whether the IntentumDiff engine is linked and its parser bundle found: `available`,
-`version`, `parser_bundle` (where it was found), the configured engine, the semantic cache
-path and whether cross-file detection is on (`semantic_cross_file`). `error` explains what is
+`version`, `parser_bundle` (where it was found), the configured engine, the parser bundle's fingerprint
+(`parser_bundle_fingerprint`, part of the semantic cache's keys), the semantic cache path and
+whether cross-file detection is on (`semantic_cross_file`). `error` explains what is
 missing. The VS Code command **Verlato: Show IntentumDiff
 Engine Status** runs it.
 
@@ -64,19 +65,19 @@ engine's reason, and the changeset is then not reported as completely reviewed:
 
 | Kind | Meaning | What to do |
 |---|---|---|
-| `no_parser` | no bundled parser for the file type | nothing; the file still appears in path evidence |
+| `no_parser` | no parser could read the file type. Rare since IntentumDiff 0.0.3b5, which reviews files with no bundled parser as text | nothing; the file still appears in path evidence |
 | `parse_error` | the parser could not read one side of the change, usually incomplete or invalid syntax (a half-typed YAML list, an unclosed XML element); the reason names the side (`old` or `new`) and the parser's message | fix the syntax; the file still appears in path evidence |
 | `too_large` | the file exceeds the engine's size limits (about 10,000 lines) | raise `semantic_max_nodes` in `verlato.json` (or `VERLATO_SEMANTIC_MAX_NODES`), e.g. `200000` for about 20,000 lines; reviews get slower |
 | `incomplete` | the engine could not explain the whole change, so it is not a clean review | the reason carries the engine's message and a report link; please report it upstream |
 | `pipeline_error` | the engine failed on this file | the reason carries the error |
-| `root-commit` | the first commit has no parent to compare with | nothing |
 
 ### "Provide --base or one marker mode"
 
-Every range command needs a base: `--base <ref>`, `--from-latest-tag` or
-`--from-latest-published`. "No reachable tag found" means the repository has no tag yet: use
-`--base` with a commit. "No published release marker found in state" means no release was
-recorded with `state mark-published` yet.
+Every range command needs a base: `--base <ref>`, `--from-latest-tag`,
+`--from-latest-published` or `--from-root`. "No reachable tag found" means the repository has
+no tag yet: for a first release use `--from-root`, or add `--or-root` to fall back to the start
+of history when there is no tag. "No published release marker found in state" means no release
+was recorded with `state mark-published` yet; `--or-root` works there too.
 
 ### Summaries never come from a model
 
@@ -125,7 +126,7 @@ See [Model telemetry](../technical/model-telemetry.md) for the formats.
 ```sh
 verlato state clear-working           # forget unpublished items and their review decisions
 verlato state clear-suggestion-cache  # forget cached suggestions
-rm .verlato_semantic_cache.json       # re-review every commit next time
+rm .verlato_semantic_cache.json       # re-review every commit next time (a changed parser bundle does this by itself)
 ```
 
 ## Reporting a problem

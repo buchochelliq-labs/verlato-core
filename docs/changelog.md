@@ -6,6 +6,11 @@ release notes Verlato drafted for itself while it was developed.
 ## Unreleased
 
 ### Changed
+- IntentumDiff 0.0.3b5 (core `05bbdab9`, parser bundle from `intentumdiff-python` 0.0.3b5). Files with
+  no bundled parser are reviewed as text instead of being reported as `no_parser` (core #343); some
+  modifications lose a duplicate sub-expression addition from their evidence; renames and moves in
+  declarative blocks, value-update descriptions and many parsers improve. None of the open upstream
+  issues Verlato works around (core #311, #330, #331, #332) is fixed yet, so the workarounds stay.
 - A pull request is one item, titled like the pull request: from GitHub's read-only API when a token is
   available (`github_lookup: "off"` turns it off), otherwise from the merge commit's body, the branch's
   commits or the branch name. Areas stay in the item's evidence; `split_prs_by_area: true` restores one
@@ -17,6 +22,17 @@ release notes Verlato drafted for itself while it was developed.
   names, prompts and the stub and mock providers.
 
 ### Fixed
+- Cached semantic reviews are keyed by the parser bundle too: a fingerprint of
+  `parser_manifest.json` and every `.wasm` joins the cache key, so adding, upgrading or rebuilding a
+  parser re-reviews the commits instead of serving the old review. `doctor engine` reports it as
+  `parser_bundle_fingerprint` (#22).
+- A first release, with no tag yet, can be drafted: `--from-root` ranges over every commit, the
+  first included, and `--from-latest-tag --or-root` (or `--from-latest-published --or-root`) falls
+  back to it when there is no tag. The base is `(root)`, also accepted by `--base`, the editor
+  service and the MCP server. The root commit is reviewed against the empty tree, so its files and
+  definitions are additions rather than `root-commit` unreviewed files. The VS Code extension
+  starts an untagged repository with ten commits or fewer at the start of history, and offers
+  **Start of history** in **Since** when there are no tags (#26).
 - A range that starts at a squash-merged, tagged release no longer brings back the released pull
   requests: Verlato starts at the first-parent commit with the tag's tree, and says so (#36).
 

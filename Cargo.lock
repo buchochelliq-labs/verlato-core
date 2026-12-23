@@ -1149,7 +1149,7 @@ dependencies = [
 [[package]]
 name = "index-engine-lib"
 version = "0.1.0"
-source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=97bb60cf98e4155c2a7e5fec6404432a89c4aede#97bb60cf98e4155c2a7e5fec6404432a89c4aede"
+source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=05bbdab9445f88996754cc39d41a43ac5186af0f#05bbdab9445f88996754cc39d41a43ac5186af0f"
 dependencies = [
  "serde",
  "serde_json",
@@ -1187,7 +1187,7 @@ dependencies = [
 [[package]]
 name = "intentumdiff-rust-core"
 version = "0.1.0"
-source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=97bb60cf98e4155c2a7e5fec6404432a89c4aede#97bb60cf98e4155c2a7e5fec6404432a89c4aede"
+source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=05bbdab9445f88996754cc39d41a43ac5186af0f#05bbdab9445f88996754cc39d41a43ac5186af0f"
 dependencies = [
  "anyhow",
  "diffy",
@@ -3372,7 +3372,7 @@ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 [[package]]
 name = "zmij"
 version = "1.0.21"
-source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=97bb60cf98e4155c2a7e5fec6404432a89c4aede#97bb60cf98e4155c2a7e5fec6404432a89c4aede"
+source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=05bbdab9445f88996754cc39d41a43ac5186af0f#05bbdab9445f88996754cc39d41a43ac5186af0f"
 
 [[package]]
 name = "zstd"
@@ -3420,4 +3420,4 @@ dependencies = [
 [[patch.unused]]
 name = "quote"
 version = "1.0.45"
-source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=97bb60cf98e4155c2a7e5fec6404432a89c4aede#97bb60cf98e4155c2a7e5fec6404432a89c4aede"
+source = "git+https://github.com/buchochelliq-labs/intentumdiff-core?rev=05bbdab9445f88996754cc39d41a43ac5186af0f#05bbdab9445f88996754cc39d41a43ac5186af0f"

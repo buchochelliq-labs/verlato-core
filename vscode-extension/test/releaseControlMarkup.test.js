@@ -446,6 +446,31 @@ test("explains that the range starts ten commits back when there are no tags", (
   assert.match(html, /<option value="HEAD~10" data-related-refs="HEAD~10" selected>HEAD~10<\/option>/);
 });
 
+test("offers the start of history as the base of a first release", () => {
+  const commits = [
+    { sha: "bbb2222", subject: "Add row counts", author: "demo", prNumber: null, release: null },
+    { sha: "aaa1111", subject: "Initial model store", author: "demo", prNumber: null, release: null },
+  ];
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "(root)", head: "HEAD", version: "Unreleased" },
+    busy: false,
+    overview: { branches: [], tags: [], commits, releases: [], unpublishedCount: 0 },
+  });
+
+  assert.match(html, /<option value="\(root\)" data-related-refs="\(root\)" selected>Start of history<\/option>/);
+  assert.match(html, /class="field-hint">[^<]*no tags[^<]*whole history, first commit included/i);
+
+  // With a tag, the start of history is not offered.
+  const tagged = buildReleaseControlHtml({
+    modelSettings,
+    range: { base: "v1.0.0", head: "HEAD", version: "Unreleased" },
+    busy: false,
+    overview: { branches: [], tags: [{ name: "v1.0.0", detail: "2026-05-01" }], commits, releases: [], unpublishedCount: 0 },
+  });
+  assert.doesNotMatch(tagged, /Start of history/);
+});
+
 test("renders draft range refs as selections and excludes released commits", () => {
   const html = buildReleaseControlHtml({
     modelSettings,

@@ -56,7 +56,9 @@ has the range and one button.
 ![The Release Notes view before the first draft](../assets/screenshots/vscode-welcome.png){ width="420" }
 
 - **Since** and **Up to** are the range: where the previous release ended (your latest tag by
-  default; in a repository with no tags, its first commit or ten commits back) and the last
+  default; in a repository with no tags, the start of history when it has ten commits or fewer, so
+  the first commit is included, and ten commits back otherwise; **Start of history** is in the list
+  until the first tag) and the last
   commit to include (`HEAD`). Each lists tags, pull requests, branches and commits.
 - **Version name** is the heading of the release. After drafting from a version tag, Verlato
   suggests the next version from the largest SemVer impact in the draft.

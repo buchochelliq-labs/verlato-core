@@ -35,6 +35,14 @@ struct RangeArgs {
     /// Use the most recent release recorded with `state mark-published` as the base.
     #[arg(long)]
     from_latest_published: bool,
+    /// Start at the beginning of history, for a first release: every commit up to --head,
+    /// the root commit included (its files are additions).
+    #[arg(long)]
+    from_root: bool,
+    /// With --from-latest-tag or --from-latest-published: start at the beginning of history
+    /// when there is no tag or published release yet, instead of failing.
+    #[arg(long)]
+    or_root: bool,
 }
 
 #[derive(Args, Clone)]
@@ -531,6 +539,8 @@ fn execute(cli: Cli) -> Result<i32> {
                 &args.range.head,
                 args.range.from_latest_tag,
                 args.range.from_latest_published,
+                args.range.from_root,
+                args.range.or_root,
             )?;
             let items = ctx.scan(&base, &head, persist, &args.model.request())?;
             if reconcile {
@@ -640,6 +650,8 @@ fn execute(cli: Cli) -> Result<i32> {
                     &range.head,
                     range.from_latest_tag,
                     range.from_latest_published,
+                    range.from_root,
+                    range.or_root,
                 )?;
                 if preview || args.preflight {
                     json_out(&crate::suggest::preview_suggestions(
@@ -673,6 +685,8 @@ fn execute(cli: Cli) -> Result<i32> {
                     &range.head,
                     range.from_latest_tag,
                     range.from_latest_published,
+                    range.from_root,
+                    range.or_root,
                 )?;
                 let options = crate::suggest::SuggestOptions {
                     model_provider: model.model_provider.clone(),
@@ -710,6 +724,8 @@ fn execute(cli: Cli) -> Result<i32> {
                     &range.head,
                     range.from_latest_tag,
                     range.from_latest_published,
+                    range.from_root,
+                    range.or_root,
                 )?;
                 let updated = ctx.update_review(
                     &base,
@@ -860,6 +876,8 @@ fn draft(ctx: &Context, args: &DraftArgs) -> Result<crate::drafts::DraftDocument
         &args.range.head,
         args.range.from_latest_tag,
         args.range.from_latest_published,
+        args.range.from_root,
+        args.range.or_root,
     )?;
     ctx.build_draft(
         &base,

@@ -4,15 +4,24 @@
 
 Every Verlato command that looks at history works on a **range**: the commits reachable from
 `--head` (default `HEAD`) but not from `--base`, like `git log base..head`. Choose the base
-one of three ways:
+one of four ways:
 
 | Option | Base |
 |---|---|
 | `--base <ref>` | any tag, branch or commit |
 | `--from-latest-tag` | the latest tag reachable from `--head` |
 | `--from-latest-published` | the most recent version recorded with `verlato state mark-published` (it must also be a git ref, so record tag names) |
+| `--from-root` | the start of history, for a first release: every commit up to `--head`, the root commit included |
 
-Give exactly one. The VS Code extension's Release Notes view has the same pickers, called *Since* and *Up to*.
+Give exactly one. Add `--or-root` to `--from-latest-tag` or `--from-latest-published` to fall
+back to the start of history when there is no tag or published release yet, instead of failing.
+The fallback is opt-in: in a shallow clone, or with tags not fetched, falling back silently would
+draft the whole history.
+
+A range from the start of history has the base `(root)`: items and draft documents record it as
+their `base_ref`, and the editor service, the MCP server and `--base` accept it too. The root
+commit is reviewed against the empty tree, so the files and definitions it holds are additions.
+ The VS Code extension's Release Notes view has the same pickers, called *Since* and *Up to*.
 
 Verlato follows `--head`'s first-parent history, so a merged pull request counts once. A base
 that is not on that history needs care. This is common when a release branch is squash-merged

@@ -28,6 +28,10 @@ verlato draft preview --from-latest-tag --version v1.1.0    # GitHub release not
 verlato draft json --from-latest-tag --version v1.1.0       # the full draft document (JSON)
 ```
 
+For a first release, with no tag yet, use `--from-root` (every commit, the first one
+included), or `--from-latest-tag --or-root` to start at the latest tag when there is one and at
+the start of history otherwise.
+
 `--version` sets the release heading (default `Unreleased`). `--include-confidence` and
 `--include-provenance` add each item's confidence score, PR and commits to the rendered
 Markdown. Hidden items are left out of the Markdown but stay in the JSON. The JSON shape is

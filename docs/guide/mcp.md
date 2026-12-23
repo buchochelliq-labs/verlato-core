@@ -57,7 +57,8 @@ do not need it; to check a connected client, call `verlato_service_health`.
 
 ## Tools
 
-Every range tool takes `base` (required) and `head` (default `HEAD`).
+Every range tool takes `base` (required) and `head` (default `HEAD`). For a first release, with
+no tag yet, pass `base: "(root)"` to start at the beginning of history (the CLI's `--from-root`).
 
 | Tool | What it does |
 |---|---|

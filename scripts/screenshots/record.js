@@ -161,7 +161,10 @@ async function recordWorkflow(browser, repo, target) {
   await click('[data-action="scan"]', 2.4, { progress: true });
   await click('[data-action="dismissNotice"]', 0.6);
   await click('.filters [data-filter="review"]', 1.8);
-  await click('.item:not([hidden]) [data-action="edit"]', 0.6);
+  // Reword the CSV export change by its title: which changes need review depends on the engine.
+  await click('.filters [data-filter="all"]', 1.0);
+  const csv = '.item:not([hidden]):has-text("Export the board as CSV")';
+  await click(`${csv} [data-action="edit"]`, 0.6);
   const editor = page.locator(".editor textarea");
   await editor.fill("");
   const wording = "Export a board as CSV with `export_csv`.";
@@ -171,8 +174,7 @@ async function recordWorkflow(browser, repo, target) {
   }
   await recorder.still(page, 0.6);
   await click('[data-action="saveEdit"]', 1.4);
-  await click('.item:not([hidden]) [data-action="accept"]', 1.4);
-  await click('.filters [data-filter="all"]', 1.2);
+  await click(`${csv} [data-action="accept"]`, 1.4);
   await click('.range-panel > summary', 0.9);
   await click('[data-action="useVersion"]', 1.2);
   await click('[data-action="applyChangelog"]', 3.6);

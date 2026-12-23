@@ -64,7 +64,7 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
 ```json
 {
   "engine": "intentumdiff",
-  "engine_version": "intentumdiff-core@97bb60cf98e4",
+  "engine_version": "intentumdiff-core@05bbdab9445f",
   "verdict": "additive",
   "complete": true,
   "files_reviewed": 1,

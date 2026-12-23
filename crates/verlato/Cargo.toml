@@ -33,7 +33,7 @@ model-kit = { path = "../model-kit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-intentumdiff-rust-core = { git = "https://github.com/buchochelliq-labs/intentumdiff-core", rev = "97bb60cf98e4155c2a7e5fec6404432a89c4aede", default-features = false, optional = true }
+intentumdiff-rust-core = { git = "https://github.com/buchochelliq-labs/intentumdiff-core", rev = "05bbdab9445f88996754cc39d41a43ac5186af0f", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
