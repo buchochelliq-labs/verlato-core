@@ -32,6 +32,7 @@ Commands:
   commit      Draft Conventional Commit messages from commit evidence
   model-logs  Export model telemetry debug logs
   fragment    Write and list release-note fragments (changelog.d/)
+  handoff     Print a release handoff note for a range or a pull request (read-only)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -812,5 +813,29 @@ Usage: verlato fragment list [OPTIONS]
 
 Options:
       --diff-engine <DIFF_ENGINE>  Change-evidence engine: intentumdiff (semantic review, default) or git (legacy text patches) [possible values: intentumdiff, git]
+  -h, --help                       Print help
+```
+
+### `verlato handoff`
+
+```text
+Print a release handoff note for a range or a pull request (read-only)
+
+Usage: verlato handoff [OPTIONS]
+
+Options:
+      --base <BASE>                Start of the range (exclusive): a tag, branch or commit
+      --diff-engine <DIFF_ENGINE>  Change-evidence engine: intentumdiff (semantic review, default) or git (legacy text patches) [possible values: intentumdiff, git]
+      --head <HEAD>                End of the range (inclusive) [default: HEAD]
+      --from-latest-tag            Use the latest tag reachable from --head as the base
+      --from-latest-published      Use the most recent release recorded with `state mark-published` as the base
+      --from-root                  Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
+      --or-root                    With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --pr <PR>                    The pull request the note is for. Its state (head SHA, mergeable, merge state, review decision, unresolved review threads, check runs) is read from GitHub, read-only, when a token is available; without --base the range starts at its base branch
+      --format <FORMAT>            Output format: the Markdown note, or a JSON document with the note and its fields [default: markdown] [possible values: markdown, json]
+      --state-file <STATE_FILE>    A JSON file of field values the caller already has (field ids, or the keys of `gh pr view --json headRefOid,mergeable,mergeStateStatus,reviewDecision`)
+      --field <ID=VALUE>           A field value, as id=value. Can be provided more than once; wins over the state file and the lookup
+      --validation <VALIDATION>    What the author validated locally, added to the validation summary
+      --check                      Exit with status 1 when a required field is unknown (the note is still printed)
   -h, --help                       Print help
 ```

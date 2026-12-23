@@ -25,6 +25,7 @@ workflow reruns them on the tagged commit.
 | Rust unit tests | `crates/verlato/src/**` (`#[cfg(test)]`) | classification, grouping, rendering, state migrations, the service and MCP protocols |
 | Model calls | `crates/model-kit/src/**`, `crates/model-kit/tests/product.rs` | providers, privacy modes and audits (with fake servers), `pyjson`, and the crate used by a product that is not Verlato |
 | Extension points | `crates/verlato/tests/extensions.rs` | an out-of-crate extension registering one of every point |
+| Handoff notes | `crates/verlato/tests/handoff.rs` | the executable against a throwaway repository and a fake GitHub API on localhost (a clean PR, unresolved threads, a failing check, no token); the fake records every request, so the tests show the command only reads |
 | Python package | `tests/test_python_package.py` | the bindings: `run`, `call`, `ServiceError`, the packaged parser bundle, version agreement with Cargo |
 | Parity | `tests/test_rust_parity.py` + `tests/golden/parity/` | the native runtime against recorded answers of the retired Python implementation |
 | Extension | `vscode-extension/test/*.test.js` | webview markup, CLI resolution, model environment, semantic evidence rendering, cancellation |

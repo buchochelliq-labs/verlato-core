@@ -167,6 +167,11 @@ impl Lookup {
         Self { api }
     }
 
+    /// The read-only API client, for other read-only lookups (`verlato handoff`).
+    pub fn api(&self) -> &GitHubApi {
+        &self.api
+    }
+
     /// The lookup for the repository in `git`, if one is configured and possible: `mode` (from
     /// `VERLATO_GITHUB_LOOKUP` or `github_lookup`) is not `off`, the repository is on GitHub
     /// (`VERLATO_GITHUB_REPO` or an `origin` on github.com), and a token is available.

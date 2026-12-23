@@ -95,6 +95,26 @@ Export a board as CSV, including each task's tags.
 Towncrier-style names work without front matter: `12.fixed.md` describes PR 12 and files it
 under Fixed.
 
+A fragment can also be written the way a changelog section is, with no front matter: a
+heading that names the section, then its entries. Each list item (or paragraph) is an entry
+of its own, in the heading's section. This is the format of repositories that name fragments
+`<date>-<a-few-words>.md`:
+
+```markdown
+### Fixed
+
+- Empty boards export a header row.
+- Exports keep the board's column order.
+```
+
+The heading can be of any level and may use a synonym or your changelog's own wording
+(`## Bug Fixes`, `### Features`). Several headings in one file each start a section. Front
+matter, when there is some, still applies to every entry, and its `section` wins over the
+heading. A heading that names no section (`### Export`) leads its entries' text instead
+(`Export: Boards export as CSV.`), and their section is `changed` unless front matter says
+otherwise. In `fragment list`, the entries after a file's first carry `entry` (1, 2, ...);
+`draft apply` deletes or archives the file once, whichever entries it used.
+
 - A fragment that names a PR or commit in the range **replaces** that change's summary (or,
   with `mode: append`, follows it), and its `section` sets the change's section.
 - Any other fragment becomes a **standalone entry**, with an `fr_…` id that can be reviewed

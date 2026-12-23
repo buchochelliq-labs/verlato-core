@@ -187,7 +187,19 @@ verlato service    # the JSON-lines editor service on stdio, used by the VS Code
 
 See [The MCP server](mcp.md) and [Service and MCP protocol](../reference/protocol.md).
 
+## Handoff notes
+
+```sh
+verlato handoff --base origin/main --head HEAD     # what the range changes, as a Markdown note
+verlato handoff --pr 1234 --check                  # with the pull request's state, read-only
+```
+
+A note for a release-readiness check and the person who merges: what the change is, from
+Verlato's evidence, and the pull request's state, from GitHub (read-only) or from values you
+pass. See [Release handoff notes](handoff.md).
+
 ## Exit codes
 
-`0` on success, `1` when a command fails (the reason is on stderr), and `2` for usage errors
-such as an unknown command or a missing required option.
+`0` on success, `1` when a command fails (the reason is on stderr) or `handoff --check` finds
+a required field unknown, and `2` for usage errors such as an unknown command or a missing
+required option.

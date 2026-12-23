@@ -16,7 +16,7 @@ coverage of more forges, governance, analytics and multi-user operation are paid
 | CLI, VS Code extension, MCP server, IntentumDiff semantic evidence | **GitHub App / CI bot:** draft notes on PRs and tags automatically, publish to GitHub Releases, Slack and Jira |
 | All model providers: Ollama, LiteLLM, GitHub Models / Copilot, Claude Code and Codex CLIs, the plugin protocol | **Write-back and automation:** PR comments, Releases publishing, runs across many repos |
 | Privacy modes, request audit hashes, OTEL model-log export | **Forge breadth:** GitHub Enterprise Server and GitHub App authentication, GitLab, Bitbucket and Jira adapters |
-| Read-only commit-to-PR lookup on github.com (`VERLATO_PR_ADAPTER=github`, and PR titles for `standard-git` merge commits), `standard-git` and `none` | **Org policy and governance:** central config, enforced privacy level, approved providers, house style, required review before publish |
+| Read-only lookups on github.com: commit-to-PR (`VERLATO_PR_ADAPTER=github`, and PR titles for `standard-git` merge commits) and a pull request's state for the handoff note (`verlato handoff --pr`); `standard-git` and `none` | **Org policy and governance:** central config, enforced privacy level, approved providers, house style, required review before publish |
 | Local feedback, adaptive tuning and the `doctor` commands for one user's repository | **Team analytics:** cross-repo history, feedback, provider cost and latency (DuckDB/Delta or Postgres) |
 | The extension points below | **Multi-user service:** team service with SSO/SAML, RBAC and review workflows |
 
@@ -33,6 +33,18 @@ coverage of more forges, governance, analytics and multi-user operation are paid
   - Core's `VERLATO_GITHUB_API_URL` override remains for proxies and tests. Supported GHES
     deployments, with App authentication and certified API coverage, are an enterprise
     feature.
+- **The handoff note is printed by core and posted by you.** `verlato handoff` drafts a
+  release handoff note for a pull request ([Release handoff notes](guide/handoff.md)). It is
+  read-only, and valuable to one developer on their own repository, so it is core.
+  - Core reads the pull request's state with the user's or the job's own token: the pull
+    request and its head's check runs over the REST API, and the review decision and review
+    threads' resolved flags with one GraphQL *query* (the REST API has neither). It sends no
+    mutation and no REST write.
+  - Core never posts, edits or deletes a comment. The guide documents a workflow in which the
+    repository's own job posts the note (`actions/github-script` or `gh api`); that step is
+    the repository's code, run with its token, not Verlato's.
+  - Posting and updating the note automatically (the GitHub App / CI bot, across
+    repositories, with no workflow to maintain) is write-back, and stays in Enterprise.
 - **Compliance basics stay in core.** Privacy modes, audit hashes and OTEL export protect a
   single developer's data as much as an organisation's. Enterprise *enforces* them centrally
   through policy.

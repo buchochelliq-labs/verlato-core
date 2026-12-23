@@ -2526,6 +2526,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "globset",
  "hex",
  "indexmap",
  "intentumdiff-rust-core",
@@ -2534,6 +2535,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.11.3",
  "tempfile",
 ]

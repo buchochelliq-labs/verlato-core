@@ -34,7 +34,7 @@ both. A complete example is [`verlato.sample.json`](https://github.com/buchochel
 | `feedback_include_text` | `false` | keep accepted and edited summary text in feedback events |
 | `public_api` | detected | whether code symbols are an API, so that removing or changing them is a possible breaking change. `false` for an application with no public API; by default `true`, except for a VS Code extension, whose API is its manifest's contributed commands, settings and views ([details](../technical/semantic-evidence.md#the-public-surface)) |
 | `split_prs_by_area` | `false` | `true` splits a pull request into one item per user-facing area it touches (`frontend`, `backend`, ...), as Verlato did before 0.2.0-beta.3; by default a PR is one item |
-| `github_lookup` | `auto` | `auto` looks up merge-commit PRs' titles, bodies and labels on the GitHub REST API (read-only) when a token is available; `off` never does ([details](../guide/concepts.md#pull-request-mapping)) |
+| `github_lookup` | `auto` | `auto` looks up merge-commit PRs' titles, bodies and labels on the GitHub REST API (read-only) when a token is available; `off` never does, and [`verlato handoff --pr`](../guide/handoff.md) then reads no pull-request state either ([details](../guide/concepts.md#pull-request-mapping)) |
 | `summary_style` | `prose` | how a summary is written without a model: `prose`, a release-note sentence ("Renamed `open_tasks` to `pending` (possible breaking change)."), or `evidence`, the diagnostic evidence summary Verlato 0.1 used ([details](../guide/concepts.md#summaries)) |
 
 ## Models
@@ -107,6 +107,30 @@ is its own Keep a Changelog section; see [Changelog sections and fragments](../g
   }
 }
 ```
+
+## handoff
+
+The fields of the note [`verlato handoff`](../guide/handoff.md) prints. Unconfigured, the note
+has every built-in field with the labels listed in the guide.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `handoff.title` | `Release handoff` | the note's heading |
+| `handoff.fields` | every built-in field | the fields, in order: field ids, or objects `{"field", "label"?, "required"?}`. Built-in ids: `summary`, `changesets`, `packages`, `breaking`, `fragments`, `publish_tag`, `publish_target`, `head_sha`, `mergeable`, `merge_state`, `review_decision`, `unresolved_review_threads`, `validation_summary`, `remaining_blocker`. Any other id is a field of your own, whose value comes from `--field`, `--state-file` or `handoff.values`. `required` fields fail `handoff --check` when unknown (by default the last nine of the built-in ids) |
+| `handoff.labels` | | field id → label, to relabel fields without restating `fields` |
+| `handoff.values` | | field id → a fixed value (a string, number or boolean), such as `{"publish_target": "crates.io"}` |
+
+```json
+{
+  "handoff": {
+    "labels": {"publish_tag": "Selected publish tag"},
+    "values": {"publish_target": "crates.io"}
+  }
+}
+```
+
+An unknown key, an empty or repeated field, or a label for a field that is not listed is a
+configuration error when `verlato handoff` runs.
 
 ## conventional_commits
 

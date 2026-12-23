@@ -141,6 +141,36 @@ enum Command {
     /// Write and list release-note fragments (changelog.d/).
     #[command(subcommand)]
     Fragment(FragmentCommand),
+    /// Print a release handoff note for a range or a pull request (read-only).
+    Handoff(HandoffArgs),
+}
+
+#[derive(Args, Clone)]
+struct HandoffArgs {
+    #[command(flatten)]
+    range: RangeArgs,
+    /// The pull request the note is for. Its state (head SHA, mergeable, merge state, review
+    /// decision, unresolved review threads, check runs) is read from GitHub, read-only, when a
+    /// token is available; without --base the range starts at its base branch.
+    #[arg(long)]
+    pr: Option<i64>,
+    /// Output format: the Markdown note, or a JSON document with the note and its fields.
+    #[arg(long, value_parser = ["markdown", "json"], default_value = "markdown")]
+    format: String,
+    /// A JSON file of field values the caller already has (field ids, or the keys of
+    /// `gh pr view --json headRefOid,mergeable,mergeStateStatus,reviewDecision`).
+    #[arg(long)]
+    state_file: Option<String>,
+    /// A field value, as id=value. Can be provided more than once; wins over the state file
+    /// and the lookup.
+    #[arg(long = "field", value_name = "ID=VALUE")]
+    fields: Vec<String>,
+    /// What the author validated locally, added to the validation summary.
+    #[arg(long)]
+    validation: Option<String>,
+    /// Exit with status 1 when a required field is unknown (the note is still printed).
+    #[arg(long)]
+    check: bool,
 }
 
 #[derive(Subcommand)]
@@ -859,6 +889,52 @@ fn execute(cli: Cli) -> Result<i32> {
             json_out(&fragment)?;
         }
         Command::Fragment(FragmentCommand::List) => json_out(&ctx.fragments()?)?,
+        Command::Handoff(args) => {
+            let range = &args.range;
+            let marker = range.from_latest_tag || range.from_latest_published || range.from_root;
+            // With --pr and no range, the range starts at the pull request's base branch.
+            let (base, head) = if range.base.is_none() && !marker && args.pr.is_some() {
+                (None, range.head.clone())
+            } else {
+                let (base, head) = ctx.resolve_range(
+                    range.base.as_deref(),
+                    &range.head,
+                    range.from_latest_tag,
+                    range.from_latest_published,
+                    range.from_root,
+                    range.or_root,
+                )?;
+                (Some(base), head)
+            };
+            let handoff = ctx.handoff(&crate::handoff::HandoffRequest {
+                base,
+                head,
+                pr: args.pr,
+                state_file: args.state_file,
+                fields: args
+                    .fields
+                    .iter()
+                    .map(|raw| crate::handoff::parse_field_flag(raw))
+                    .collect::<Result<_>>()?,
+                validation: args.validation,
+            })?;
+            for note in &handoff.notes {
+                eprintln!("verlato: {note}");
+            }
+            if args.format == "json" {
+                json_out(&handoff)?;
+            } else {
+                print!("{}", handoff.markdown);
+            }
+            if args.check && !handoff.unknown_required.is_empty() {
+                let _ = std::io::stdout().flush();
+                eprintln!(
+                    "verlato: handoff check failed: required field(s) unknown: {}",
+                    handoff.unknown_required.join(", ")
+                );
+                return Ok(1);
+            }
+        }
         Command::Doctor(DoctorCommand::Engine) => {
             json_out(&engine::engine_info(
                 ctx.diff_engine(),
