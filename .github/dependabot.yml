@@ -26,10 +26,15 @@ updates:
       interval: weekly
     ignore:
       - dependency-name: "intentumdiff-rust-core"
-  # The VS Code extension.
+  # The VS Code extension. Its typings follow the oldest VS Code it supports (engines.vscode)
+  # and the Node that VS Code runs extensions on, so they move by hand with that floor.
   - package-ecosystem: npm
     directory: "/vscode-extension"
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "@types/vscode"
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     exclude-paths:  # rab's installed copy (deploy-site's wrangler lockfile) changes only by reinstalling
       - ".github/rab/**"
