@@ -25,6 +25,7 @@ intentumdiff = ["dep:intentumdiff-rust-core"]
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+globset = { version = "0.4", default-features = false }
 hex = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 rayon = "1.10"
@@ -32,6 +33,7 @@ regex = "1"
 model-kit = { path = "../model-kit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
 sha2 = "0.11"
 intentumdiff-rust-core = { git = "https://github.com/buchochelliq-labs/intentumdiff-core", rev = "05bbdab9445f88996754cc39d41a43ac5186af0f", default-features = false, optional = true }
 

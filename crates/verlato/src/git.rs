@@ -505,6 +505,11 @@ pub struct GitHubApi {
     pub api_base: String,
 }
 
+/// Read-only: a query, never a mutation.
+const REVIEW_STATE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { \
+repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewDecision \
+reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }";
+
 impl GitHubApi {
     /// `GitHubApiAdapter.from_env`: needs `VERLATO_GITHUB_REPO` and `GITHUB_TOKEN`/`GH_TOKEN`.
     pub fn from_env() -> Option<GitHubApi> {
@@ -607,6 +612,113 @@ impl GitHubApi {
             head_ref: text(data.get("head").and_then(|h| h.get("ref"))),
             subject: String::new(),
         })
+    }
+
+    /// A pull request's head and merge state (one read-only request): `head.sha`, `base.ref`,
+    /// `mergeable`, `mergeable_state`, `draft`. The raw object, for `verlato handoff`.
+    pub fn pull_request_state(&self, number: i64) -> anyhow::Result<serde_json::Value> {
+        let data = self.request_json(&format!("/repos/{}/pulls/{number}", self.repo), &[])?;
+        anyhow::ensure!(
+            data.is_object(),
+            "Expected object payload for pull request state"
+        );
+        Ok(data)
+    }
+
+    /// The latest check runs of a commit (read-only), every page.
+    pub fn check_runs(&self, sha: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+        let path = format!("/repos/{}/commits/{sha}/check-runs", self.repo);
+        let mut runs = Vec::new();
+        for page in 1..=20 {
+            let data = self.request_json(
+                &path,
+                &[("page", page.to_string()), ("per_page", "100".into())],
+            )?;
+            let items = data
+                .get("check_runs")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| anyhow::anyhow!("Expected check_runs in the payload for {path}"))?;
+            let full = items.len() >= 100;
+            runs.extend(items.iter().cloned());
+            if !full {
+                break;
+            }
+        }
+        Ok(runs)
+    }
+
+    /// A pull request's review decision and its review threads' resolved flags, read with one
+    /// GraphQL **query** per 100 threads (the REST API has neither). Returns
+    /// `(review decision or None when no review is required, unresolved threads, all threads)`.
+    pub fn review_state(&self, number: i64) -> anyhow::Result<(Option<String>, usize, usize)> {
+        let (owner, name) = self
+            .repo
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("Expected owner/name, got {:?}", self.repo))?;
+        // GitHub Enterprise Server serves REST under /api/v3 and GraphQL under /api/graphql.
+        let url = match self.api_base.strip_suffix("/api/v3") {
+            Some(host) => format!("{host}/api/graphql"),
+            None => format!("{}/graphql", self.api_base),
+        };
+        let headers = [
+            ("Accept", "application/vnd.github+json".to_owned()),
+            ("Authorization", format!("Bearer {}", self.token)),
+            ("Content-Type", "application/json".to_owned()),
+            ("User-Agent", "verlato".to_owned()),
+        ];
+        let (mut unresolved, mut total) = (0, 0);
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let body = serde_json::json!({
+                "query": REVIEW_STATE_QUERY,
+                "variables": {"owner": owner, "name": name, "number": number, "after": cursor},
+            });
+            let text = crate::providers::http::post_json(
+                &url,
+                &headers,
+                &body.to_string(),
+                std::time::Duration::from_secs(60),
+            )
+            .map_err(|e| anyhow::anyhow!("GitHub GraphQL review query failed: {e}"))?;
+            let data: serde_json::Value = serde_json::from_str(&text)?;
+            if let Some(errors) = data.get("errors").filter(|e| !e.is_null()) {
+                anyhow::bail!("GitHub GraphQL review query failed: {errors}");
+            }
+            let pr = data
+                .pointer("/data/repository/pullRequest")
+                .filter(|pr| pr.is_object())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("GitHub GraphQL: pull request #{number} not found")
+                })?;
+            let decision = pr
+                .get("reviewDecision")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let threads = pr
+                .pointer("/reviewThreads/nodes")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("GitHub GraphQL: no review threads in the payload")
+                })?;
+            total += threads.len();
+            unresolved += threads
+                .iter()
+                .filter(|t| t.get("isResolved").and_then(serde_json::Value::as_bool) == Some(false))
+                .count();
+            let page = pr.pointer("/reviewThreads/pageInfo");
+            let more = page
+                .and_then(|p| p.get("hasNextPage"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            cursor = page
+                .and_then(|p| p.get("endCursor"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            if !more || cursor.is_none() {
+                return Ok((decision, unresolved, total));
+            }
+        }
+        anyhow::bail!("GitHub GraphQL: more than 2000 review threads on #{number}")
     }
 
     fn pull_request(&self, number: i64) -> anyhow::Result<PullRequest> {

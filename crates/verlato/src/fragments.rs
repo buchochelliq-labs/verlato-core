@@ -13,6 +13,17 @@
 //! ---
 //! Export a board as CSV.
 //! ```
+//!
+//! A fragment may also be written as a changelog section, with no front matter: a Markdown
+//! heading that names the section, then one entry per list item (or paragraph). Each entry is
+//! a release-note entry of its own, in the heading's section:
+//!
+//! ```text
+//! changelog.d/2026-12-01-export-fixes.md
+//! ### Fixed
+//! - Empty boards export a header row.
+//! - Exports keep the board's column order.
+//! ```
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -46,12 +57,100 @@ pub struct Fragment {
     pub breaking: bool,
     pub mode: FragmentMode,
     pub text: String,
+    /// The entry's position in its file, for a fragment written as a section with several
+    /// entries (the first, and every fragment in the one-entry format, is 0).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub entry: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 const IGNORED: &[&str] = &["readme.md", "template.md"];
 
-/// Parse one fragment file. `path` is reported in errors and recorded on the items it touches.
+/// Parse one fragment file and return its first entry (its only one, unless the file is a
+/// section with several entries: see [`parse_entries`]). `path` is reported in errors and
+/// recorded on the items it touches.
 pub fn parse(path: &str, file_name: &str, source: &str) -> Result<Fragment> {
+    Ok(parse_entries(path, file_name, source)?.remove(0))
+}
+
+/// `### Fixed` → `("Fixed")`: the text of an ATX heading line.
+fn heading_text(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches('#');
+    let level = line.len() - rest.len();
+    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' ')))
+        .then(|| rest.trim().trim_end_matches('#').trim())
+}
+
+fn list_item(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))
+}
+
+/// The entries of a body that starts with a heading: `(section, text)` per list item or
+/// paragraph. A heading that names a changelog section sets the section of the entries under
+/// it; any other heading is the lead of its entries' text (`Heading: entry`). A heading with
+/// nothing under it is an entry of its own.
+fn headed_entries(body: &str) -> Vec<(Option<String>, String)> {
+    let mut entries: Vec<(Option<String>, String)> = Vec::new();
+    let mut section: Option<String> = None;
+    let mut lead: Option<String> = None;
+    // Whether the heading names no section, so it leads its entries' text.
+    let mut prefixed = false;
+    let mut lead_used = true;
+    let mut open = false;
+    let flush_lead = |entries: &mut Vec<(Option<String>, String)>,
+                      lead: &Option<String>,
+                      used: bool,
+                      section: &Option<String>| {
+        if let (Some(lead), false) = (lead, used) {
+            entries.push((section.clone(), lead.clone()));
+        }
+    };
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            open = false;
+            continue;
+        }
+        let indented = line.starts_with([' ', '\t']);
+        if let Some(heading) = (!indented).then(|| heading_text(trimmed)).flatten() {
+            flush_lead(&mut entries, &lead, lead_used, &section);
+            let kind =
+                crate::changelog::heading_kind(heading).or_else(|| normalize_change_kind(heading));
+            section = kind.map(str::to_owned);
+            prefixed = kind.is_none();
+            lead = (!heading.is_empty()).then(|| heading.to_owned());
+            lead_used = lead.is_none();
+            open = false;
+            continue;
+        }
+        let item = (!indented).then(|| list_item(trimmed)).flatten();
+        if item.is_some() || !open {
+            let text = item.unwrap_or(trimmed).trim();
+            let text = match &lead {
+                Some(lead) if prefixed => format!("{}: {text}", lead.trim_end_matches(':')),
+                _ => text.to_owned(),
+            };
+            lead_used = true;
+            entries.push((section.clone(), text));
+            open = true;
+        } else if let Some((_, text)) = entries.last_mut() {
+            text.push(' ');
+            text.push_str(trimmed);
+        }
+    }
+    flush_lead(&mut entries, &lead, lead_used, &section);
+    entries.retain(|(_, text)| !text.trim().is_empty());
+    entries
+}
+
+/// Parse one fragment file into its entries: one, or one per list item of a fragment written
+/// as a section (a heading and its entries; see the module docs).
+pub fn parse_entries(path: &str, file_name: &str, source: &str) -> Result<Vec<Fragment>> {
     let mut fragment = Fragment {
         path: path.to_owned(),
         section: None,
@@ -60,6 +159,7 @@ pub fn parse(path: &str, file_name: &str, source: &str) -> Result<Fragment> {
         breaking: false,
         mode: FragmentMode::Replace,
         text: String::new(),
+        entry: 0,
     };
     // Towncrier-style names: "<pr>.<section>.md", "<name>.<section>.md", "+<name>.<section>.md".
     let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
@@ -138,6 +238,25 @@ pub fn parse(path: &str, file_name: &str, source: &str) -> Result<Fragment> {
         }
         None => source,
     };
+    // A section: a heading, then its entries.
+    let first = body.lines().map(str::trim).find(|l| !l.is_empty());
+    if first.and_then(heading_text).is_some() {
+        let entries = headed_entries(&body);
+        if entries.is_empty() {
+            bail!("Invalid fragment {path}: it has no text");
+        }
+        return Ok(entries
+            .into_iter()
+            .enumerate()
+            .map(|(entry, (section, text))| Fragment {
+                // Front matter and a Towncrier-style name say the section first.
+                section: fragment.section.clone().or(section),
+                text,
+                entry,
+                ..fragment.clone()
+            })
+            .collect());
+    }
     // One release-note entry: lines joined, a leading list marker dropped.
     let text = body
         .lines()
@@ -155,11 +274,11 @@ pub fn parse(path: &str, file_name: &str, source: &str) -> Result<Fragment> {
         bail!("Invalid fragment {path}: it has no text");
     }
     fragment.text = text;
-    Ok(fragment)
+    Ok(vec![fragment])
 }
 
-/// The fragments in `directory` (relative to `root`), sorted by file name. A missing directory
-/// has none.
+/// The fragments in `directory` (relative to `root`), sorted by file name, a file's entries
+/// in its order. A missing directory has none.
 pub fn load(root: &Path, directory: &str) -> Result<Vec<Fragment>> {
     let dir = root.join(directory);
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -182,9 +301,10 @@ pub fn load(root: &Path, directory: &str) -> Result<Vec<Fragment>> {
             let rel = format!("{}/{name}", directory.trim_end_matches('/'));
             let source = std::fs::read_to_string(dir.join(name))
                 .with_context(|| format!("Unable to read fragment {rel}"))?;
-            parse(&rel, name, &source)
+            parse_entries(&rel, name, &source)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(|files| files.into_iter().flatten().collect())
 }
 
 fn sentence(text: &str) -> String {
@@ -215,7 +335,12 @@ fn standalone(fragment: &Fragment, base: &str, head: &str) -> ChangeItem {
     let commit_shas: Vec<String> = fragment.commit.iter().cloned().collect();
     let area = "general".to_owned();
     let checksum = build_checksum(fragment.pr, &commit_shas, &title, &area);
-    let id = hex::encode(Sha256::digest(format!("fragment:{}", fragment.path)));
+    // The first entry of a file keeps the id a one-entry fragment has always had.
+    let key = match fragment.entry {
+        0 => format!("fragment:{}", fragment.path),
+        entry => format!("fragment:{}#{entry}", fragment.path),
+    };
+    let id = hex::encode(Sha256::digest(key));
     ChangeItem {
         id: format!("fr_{}", &id[..12]),
         source: SourceRef {
@@ -453,6 +578,7 @@ mod tests {
                 breaking: false,
                 mode: FragmentMode::Replace,
                 text: "t".into(),
+                entry: 0,
             },
             "v1",
             "HEAD",
@@ -486,6 +612,93 @@ mod tests {
             (towncrier.pr, towncrier.section.as_deref()),
             (Some(12), Some("fixed"))
         );
+    }
+
+    #[test]
+    fn a_section_heading_and_its_entries() {
+        // rs-rich-cli's format: `<date>-<a-few-words>.md`, a `### ` heading, no front matter.
+        let name = "2026-12-01-export-fixes.md";
+        let path = format!("changelog.d/{name}");
+        let entries = parse_entries(
+            &path,
+            name,
+            "### Fixed\n\n- Empty boards export\n  a header row.\n- Exports keep the column order\n\n### Added\n* `--format tsv`.\n",
+        )
+        .unwrap();
+        let got: Vec<(Option<&str>, &str, usize)> = entries
+            .iter()
+            .map(|f| (f.section.as_deref(), f.text.as_str(), f.entry))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("fixed"), "Empty boards export a header row.", 0),
+                (Some("fixed"), "Exports keep the column order", 1),
+                (Some("added"), "`--format tsv`.", 2),
+            ]
+        );
+        assert!(entries.iter().all(|f| f.pr.is_none() && f.path == path));
+        // Each entry is a standalone item with an id of its own, in the heading's section.
+        let mut items = Vec::new();
+        apply(&mut items, &entries, "v1", "HEAD");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].classification.kind, "fixed");
+        assert_eq!(
+            items[0].content.summary,
+            "Empty boards export a header row."
+        );
+        assert_eq!(items[1].content.summary, "Exports keep the column order.");
+        assert_eq!(items[2].classification.kind, "added");
+        let mut ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+        assert!(items
+            .iter()
+            .all(|i| paths_of(&i.evidence.commit_signals) == [path.clone()]));
+        // The first entry has the id the file would have as a one-entry fragment.
+        let single = parse(&path, name, "Empty boards export a header row.").unwrap();
+        let mut one = Vec::new();
+        apply(&mut one, &[single], "v1", "HEAD");
+        assert_eq!(one[0].id, items[0].id);
+
+        // A paragraph under the heading is an entry; front matter says the section first.
+        let one = parse_entries(&path, name, "## Security\nRotated the\nsigning key.\n").unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            (one[0].section.as_deref(), one[0].text.as_str()),
+            (Some("security"), "Rotated the signing key.")
+        );
+        let front = parse(
+            &path,
+            name,
+            "---\nsection: changed\npr: 7\n---\n### Fixed\n- X\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (front.section.as_deref(), front.pr),
+            (Some("changed"), Some(7))
+        );
+        // A heading that names no section leads its entries, or stands alone.
+        let titled = parse_entries(
+            &path,
+            name,
+            "### Export\n- Boards export as CSV\n- And as TSV\n",
+        )
+        .unwrap();
+        assert_eq!(titled[0].section, None);
+        assert_eq!(titled[0].text, "Export: Boards export as CSV");
+        assert_eq!(titled[1].text, "Export: And as TSV");
+        let alone = parse(&path, name, "# Boards export as CSV\n").unwrap();
+        assert_eq!(alone.text, "Boards export as CSV");
+        let fix = parse(&path, name, "### Fix the export\n").unwrap();
+        assert_eq!(
+            (fix.section.as_deref(), fix.text.as_str()),
+            (Some("fixed"), "Fix the export")
+        );
+        assert!(parse(&path, name, "###\n\n")
+            .unwrap_err()
+            .to_string()
+            .contains("no text"));
     }
 
     #[test]
