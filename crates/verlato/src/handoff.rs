@@ -20,7 +20,7 @@ use anyhow::{bail, Context as _, Result};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::drafts::{DraftDocument, DraftItem};
 use crate::git::{Git, GitHubApi};
@@ -551,6 +551,94 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The first sentence of a draft entry, on one line; the whole entry when it is one sentence. A
+/// full stop inside a code span, before a lower-case word or after "e.g." ends nothing.
+fn lead_sentence(text: &str) -> String {
+    let text = one_line(text);
+    let mut in_code = false;
+    for (index, c) in text.char_indices() {
+        if c == '`' {
+            in_code = !in_code;
+        }
+        if in_code || !matches!(c, '.' | '!' | '?') {
+            continue;
+        }
+        let rest = &text[index + 1..];
+        // Closing marks stay with the sentence: `**Done.** Next`.
+        let after = rest.trim_start_matches(['*', '_', ')', ']', '"', '\'', '”', '’']);
+        let end = text.len() - after.len();
+        let Some(next) = after.strip_prefix(' ') else {
+            continue;
+        };
+        let abbreviation = ["e.g.", "i.e.", "etc.", "vs.", "cf."]
+            .iter()
+            .any(|a| text[..=index].to_lowercase().ends_with(a));
+        if !abbreviation && !next.starts_with(char::is_lowercase) {
+            return text[..end].to_owned();
+        }
+    }
+    text
+}
+
+fn check_suite(run: &Value) -> Option<u64> {
+    run.pointer("/check_suite/id").and_then(Value::as_u64)
+}
+
+/// Whether a check name appears in more than one check suite: only then can a newer run of a
+/// workflow have replaced an older one's checks.
+fn repeated_across_suites(runs: &[Value]) -> bool {
+    let mut suites: HashMap<&str, u64> = HashMap::new();
+    runs.iter().any(
+        |run| match (run.get("name").and_then(Value::as_str), check_suite(run)) {
+            (Some(name), Some(suite)) => *suites.entry(name).or_insert(suite) != suite,
+            _ => false,
+        },
+    )
+}
+
+/// The check runs without those a newer run of the same workflow replaced (a cancelled run and
+/// the one that cancelled it are both on the head). A check is replaced only by a newer check
+/// with its name, from another run of the same workflow, for the same event and branch. Checks
+/// that share a name in different workflows, or in one run, are all kept, and so is every check
+/// whose workflow run is not in `workflow_runs`.
+pub fn latest_checks(runs: Vec<Value>, workflow_runs: &[Value]) -> Vec<Value> {
+    type Key<'a> = (u64, &'a str, &'a str);
+    // Each check suite's workflow, and its run's number: GitHub counts a workflow's runs up from
+    // 1. A job's own start time says nothing here, as an older run's job can start later.
+    let workflows: HashMap<u64, (Key, u64)> = workflow_runs
+        .iter()
+        .filter_map(|run| {
+            let text = |key: &str| run.get(key).and_then(Value::as_str).unwrap_or("");
+            let number = |key: &str| run.get(key).and_then(Value::as_u64);
+            Some((
+                number("check_suite_id")?,
+                (
+                    (number("workflow_id")?, text("event"), text("head_branch")),
+                    number("run_number")?,
+                ),
+            ))
+        })
+        .collect();
+    let identity = |run: &Value| {
+        let (workflow, number) = *workflows.get(&check_suite(run)?)?;
+        let name = run.get("name")?.as_str()?.to_owned();
+        Some(((workflow, name), number))
+    };
+    let mut newest: HashMap<(Key, String), u64> = HashMap::new();
+    for (check, number) in runs.iter().filter_map(identity) {
+        let best = newest.entry(check).or_insert(number);
+        *best = number.max(*best);
+    }
+    let replaced: Vec<bool> = runs
+        .iter()
+        .map(|run| identity(run).is_some_and(|(check, number)| number < newest[&check]))
+        .collect();
+    runs.into_iter()
+        .zip(replaced)
+        .filter_map(|(run, replaced)| (!replaced).then_some(run))
+        .collect()
+}
+
 /// Classify the head's check runs. A run that has not completed is pending; `success` passed;
 /// `skipped` and `neutral` are skipped; every other conclusion failed.
 pub fn summarize_checks(runs: &[Value]) -> CheckSummary {
@@ -665,7 +753,18 @@ pub fn read_forge_state(api: &GitHubApi, number: i64) -> ForgeState {
     }
     if let Some(sha) = &state.head_sha {
         match api.check_runs(sha) {
-            Ok(runs) => state.checks = Some(summarize_checks(&runs)),
+            Ok(mut runs) => {
+                if repeated_across_suites(&runs) {
+                    match api.workflow_runs(sha) {
+                        Ok(workflow_runs) => runs = latest_checks(runs, &workflow_runs),
+                        Err(error) => state.notes.push(format!(
+                            "The head's workflow runs could not be read, so checks that a newer \
+                             run replaced are counted too ({error:#})."
+                        )),
+                    }
+                }
+                state.checks = Some(summarize_checks(&runs));
+            }
             Err(error) => state.notes.push(format!(
                 "The head's check runs could not be read ({error:#})."
             )),
@@ -934,8 +1033,11 @@ impl Context {
         let summary = match visible.as_slice() {
             [] => "No release-note changes in the range.".to_owned(),
             items => {
-                let mut lines: Vec<String> =
-                    items.iter().take(2).map(|i| one_line(&i.summary)).collect();
+                let mut lines: Vec<String> = items
+                    .iter()
+                    .take(2)
+                    .map(|i| lead_sentence(&i.summary))
+                    .collect();
                 if items.len() > 2 {
                     lines.push(format!("(+{} more)", items.len() - 2));
                 }
@@ -1250,6 +1352,74 @@ mod tests {
             checks_line(&CheckSummary::default()),
             "no check runs on the head"
         );
+    }
+
+    #[test]
+    fn only_a_newer_run_of_the_same_workflow_replaces_a_check() {
+        let check = |id: u64, name: &str, suite: u64| json!({"id": id, "name": name, "check_suite": {"id": suite}});
+        let workflow = |suite: u64, id: u64, event: &str, number: u64| {
+            json!({"check_suite_id": suite, "workflow_id": id, "event": event,
+                   "head_branch": "topic", "run_number": number})
+        };
+        let ids = |runs: Vec<Value>, workflows: &[Value]| -> Vec<u64> {
+            latest_checks(runs, workflows)
+                .iter()
+                .map(|r| r["id"].as_u64().unwrap())
+                .collect()
+        };
+        let two = || vec![check(2, "test", 20), check(1, "test", 10)];
+        let same = [
+            workflow(10, 7, "pull_request", 1),
+            workflow(20, 7, "pull_request", 2),
+        ];
+        assert_eq!(ids(two(), &same), [2]);
+        // The run's number decides, not when its job started or which id is higher.
+        let mut late = two();
+        late[0]["started_at"] = json!("2026-01-01T10:00:00Z");
+        late[1]["started_at"] = json!("2026-01-01T10:00:09Z");
+        assert_eq!(ids(late, &same), [2]);
+        let mut waiting = two();
+        waiting[0]["started_at"] = json!("2026-01-01T10:00:00Z");
+        waiting[1]["started_at"] = Value::Null;
+        assert_eq!(ids(waiting, &same), [2]);
+        // Another workflow, another event, or an unknown workflow: both are kept.
+        let other = [
+            workflow(10, 7, "pull_request", 1),
+            workflow(20, 8, "pull_request", 2),
+        ];
+        assert_eq!(ids(two(), &other), [2, 1]);
+        let push = [
+            workflow(10, 7, "push", 1),
+            workflow(20, 7, "pull_request", 2),
+        ];
+        assert_eq!(ids(two(), &push), [2, 1]);
+        assert_eq!(ids(two(), &same[..1]), [2, 1]);
+        // Two jobs of one run may share a name.
+        let one_run = vec![check(1, "test", 10), check(2, "test", 10)];
+        assert_eq!(ids(one_run, &same), [1, 2]);
+        // A check the newer run has not reached leaves the older one's result.
+        let unreached = vec![check(1, "test", 10), check(2, "lint", 20)];
+        assert_eq!(ids(unreached, &same), [1, 2]);
+    }
+
+    #[test]
+    fn the_summary_takes_an_entrys_first_sentence() {
+        for (entry, expected) in [
+            ("One thing. Another.", "One thing."),
+            ("No full stop", "No full stop"),
+            (
+                "**The `a. B` flow** works.\nIt posts nothing.",
+                "**The `a. B` flow** works.",
+            ),
+            ("**Done.** And more.", "**Done.**"),
+            (
+                "Version 1.2 reads e.g. TOML. Then.",
+                "Version 1.2 reads e.g. TOML.",
+            ),
+            ("Reads rab.yml v. two. Then.", "Reads rab.yml v. two."),
+        ] {
+            assert_eq!(lead_sentence(entry), expected);
+        }
     }
 
     #[test]

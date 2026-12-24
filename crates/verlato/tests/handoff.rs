@@ -189,6 +189,25 @@ impl Forge {
         threads_resolved: &[bool],
         checks: Value,
     ) -> Self {
+        Self::pull_request_with(
+            head,
+            mergeable_state,
+            decision,
+            threads_resolved,
+            checks,
+            vec![],
+        )
+    }
+
+    /// The same, with more answers.
+    fn pull_request_with(
+        head: &str,
+        mergeable_state: &str,
+        decision: Value,
+        threads_resolved: &[bool],
+        checks: Value,
+        extra: Vec<(&'static str, String, String)>,
+    ) -> Self {
         let pr = json!({
             "number": 7,
             "title": "Export an empty board",
@@ -207,7 +226,7 @@ impl Forge {
             "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": false, "endCursor": null}},
         }}}});
         let runs = checks.as_array().unwrap().len();
-        Forge::serve(vec![
+        let mut routes = vec![
             ("GET", "/repos/o/r/pulls/7".into(), pr.to_string()),
             ("POST", "/graphql".into(), review.to_string()),
             (
@@ -215,7 +234,9 @@ impl Forge {
                 format!("/repos/o/r/commits/{head}/check-runs"),
                 json!({"total_count": runs, "check_runs": checks}).to_string(),
             ),
-        ])
+        ];
+        routes.extend(extra);
+        Forge::serve(routes)
     }
 
     fn env(&self) -> Vec<(&str, &str)> {
@@ -445,6 +466,62 @@ fn a_failing_check_blocks() {
         line(&note, "Remaining visible blocker:"),
         "- Remaining visible blocker: 1 failing check (ci-ok); 1 check still running"
     );
+}
+
+/// A run that a newer run of its workflow cancelled leaves cancelled checks on the head. They
+/// are not failures of the pull request.
+#[test]
+fn a_replaced_run_is_not_counted() {
+    let repo = Repo::new();
+    let head = repo.head();
+    let check = |name: &str, suite: u64, started: &str, conclusion: &str| {
+        json!({"name": name, "status": "completed", "conclusion": conclusion,
+               "started_at": started, "check_suite": {"id": suite}})
+    };
+    let checks = json!([
+        check("pr body", 11, "2026-12-23T22:57:22Z", "success"),
+        check("pr body", 10, "2026-12-23T22:57:18Z", "cancelled"),
+        check("rust", 12, "2026-12-23T22:57:18Z", "success"),
+    ]);
+    let workflows = json!({"total_count": 3, "workflow_runs": [
+        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 11, "run_number": 2},
+        {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 10, "run_number": 1},
+        {"workflow_id": 2, "event": "pull_request", "head_branch": "topic", "check_suite_id": 12, "run_number": 1},
+    ]});
+    let note = |extra: Vec<(&'static str, String, String)>| {
+        let forge = Forge::pull_request_with(
+            &head,
+            "clean",
+            json!("APPROVED"),
+            &[],
+            checks.clone(),
+            extra,
+        );
+        let output = repo.verlato(&["handoff", "--pr", "7"], &forge.env());
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        (stdout(&output), stderr(&output))
+    };
+    let (read, _) = note(vec![(
+        "GET",
+        "/repos/o/r/actions/runs".into(),
+        workflows.to_string(),
+    )]);
+    assert_eq!(
+        line(&read, "Validation summary:"),
+        "- Validation summary: 2 passed, 0 skipped, 0 failed"
+    );
+    assert_eq!(
+        line(&read, "Remaining visible blocker:"),
+        "- Remaining visible blocker: none"
+    );
+    // Without the workflow runs nothing says the check was replaced: it is counted, and the
+    // note's reader is told why.
+    let (unread, said) = note(vec![]);
+    assert_eq!(
+        line(&unread, "Validation summary:"),
+        "- Validation summary: 2 passed, 0 skipped, 1 failed"
+    );
+    assert!(said.contains("workflow runs could not be read"), "{said}");
 }
 
 #[test]

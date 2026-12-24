@@ -45,7 +45,7 @@ There are two kinds of field, and Verlato keeps them apart.
 
 | Field | Value |
 |---|---|
-| `summary` | the first two visible entries of the [draft](cli.md#draft-release-notes) for the range, written as the draft writes them, and how many more there are |
+| `summary` | the first sentence of each of the first two visible entries of the [draft](cli.md#draft-release-notes) for the range, and how many more entries there are |
 | `changesets` | how many visible draft items the range has, by section |
 | `packages` | the release packages the changed files belong to: the `packages` of `rab.yml` whose `paths` match (a package with no `paths` ships its manifest's directory, as in rab), when the repository has one; otherwise the nearest `Cargo.toml`, `package.json` or `pyproject.toml` above each file |
 | `breaking` | the breaking items' titles, or `none` |
@@ -61,7 +61,7 @@ There are two kinds of field, and Verlato keeps them apart.
 | `merge_state` | GitHub's merge state: `CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, `UNSTABLE`, `DRAFT`, ... |
 | `review_decision` | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `NONE` when the base branch requires no review |
 | `unresolved_review_threads` | how many review threads are not resolved |
-| `validation_summary` | the head's check runs, counted (`24 passed, 13 skipped, 0 failed`, plus `N pending` while some still run), then `--validation "…"`: what the author ran locally, marked `author:` |
+| `validation_summary` | the head's check runs, counted (`24 passed, 13 skipped, 0 failed`, plus `N pending` while some still run), then `--validation "…"`: what the author ran locally, marked `author:`. A check that a newer run of the same workflow replaced (same event and branch) is not counted |
 | `remaining_blocker` | what the fields above show: conflicts, a draft, a branch behind its base, failing or running checks, changes requested, a missing review, unresolved threads; `none` only when every one of them was read and shows nothing |
 
 A state field gets its value, in this order, from:
@@ -77,7 +77,10 @@ A state field gets its value, in this order, from:
    (`origin`, or `VERLATO_GITHUB_REPO`), a token (`GITHUB_TOKEN`, `GH_TOKEN` or the GitHub
    CLI's) and `github_lookup` not `off`. It makes two REST requests (the pull request, the
    head's check runs) and one GraphQL *query* (the review decision and the threads' resolved
-   flags, which the REST API does not have). It changes nothing.
+   flags, which the REST API does not have). When a check name appears more than once on the
+   head, it also reads the head's workflow runs (`actions: read` in a private repository), to
+   leave out the checks a newer run replaced; if it cannot, it counts them all and says so on
+   stderr. It changes nothing.
 
 **A field with no source prints `unknown`.** Verlato does not guess: no token means every
 state field is `unknown`; a mergeability GitHub has not computed yet is `unknown`, not
@@ -157,6 +160,7 @@ on:
 permissions:
   contents: read
   checks: read
+  actions: read             # to tell which checks a newer run replaced
   pull-requests: write      # for the comment step only
 
 jobs:
