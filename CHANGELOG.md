@@ -14,7 +14,8 @@
   the fragments the range adds or changes are applied, read at the head and not from the checkout, and a
   `rab.yml` package with no `paths` ships its manifest's directory, as in rab. The summary is the first
   sentence of each of the first two entries, and a check that a newer run of the same workflow replaced
-  is not counted, and in GitHub Actions neither is the job that writes the note (#62).
+  is not counted, and in GitHub Actions neither is the job that writes the note. While GitHub is still
+  computing an open pull request's mergeability, the lookup asks again for a few seconds (#62).
 - A release-note fragment can be written as a changelog section with no front matter: a heading that
   names the section (`### Fixed`), then one entry per list item. Each entry is a standalone item in that
   section. Before, such a file became one entry whose text began with the heading (#62).

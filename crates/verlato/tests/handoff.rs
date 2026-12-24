@@ -134,6 +134,7 @@ struct Forge {
 }
 
 impl Forge {
+    /// Several routes for one method and path answer its requests in order; the last repeats.
     fn serve(routes: Vec<(&'static str, String, String)>) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -165,10 +166,18 @@ impl Forge {
                 let method = words.next().unwrap_or("").to_owned();
                 let target = words.next().unwrap_or("");
                 let path = target.split('?').next().unwrap_or("").to_owned();
-                seen.lock().unwrap().push(format!("{method} {path}"));
+                let request = format!("{method} {path}");
+                let earlier = {
+                    let mut seen = seen.lock().unwrap();
+                    let earlier = seen.iter().filter(|r| **r == request).count();
+                    seen.push(request);
+                    earlier
+                };
                 let (status, answer) = routes
                     .iter()
-                    .find(|(m, p, _)| *m == method && *p == path)
+                    .filter(|(m, p, _)| *m == method && *p == path)
+                    .take(earlier + 1)
+                    .last()
                     .map(|(_, _, body)| (200, body.clone()))
                     .unwrap_or((404, "{\"message\": \"Not Found\"}".into()));
                 let _ = write!(
@@ -650,10 +659,18 @@ fn a_failed_lookup_guesses_nothing() {
     // The REST API answers; the review query and the check runs do not (404).
     let pr = json!({"mergeable": null, "mergeable_state": "unknown",
                     "head": {"sha": head}, "base": {"ref": "main"}});
-    let forge = Forge::serve(vec![("GET", "/repos/o/r/pulls/7".into(), pr.to_string())]);
+    let computed = json!({"mergeable": true, "mergeable_state": "clean",
+                          "head": {"sha": head}, "base": {"ref": "main"}});
+    // Four answers without a mergeability: the first request and every retry.
+    let mut routes = vec![("GET", "/repos/o/r/pulls/7".to_owned(), pr.to_string()); 4];
+    routes.push(("GET", "/repos/o/r/pulls/7".into(), computed.to_string()));
+    let forge = Forge::serve(routes);
     let output = repo.verlato(&["handoff", "--pr", "7", "--check"], &forge.env());
     let note = stdout(&output);
     assert_eq!(output.status.code(), Some(1));
+    // It gives up after a few tries.
+    let asked = |r: &&String| *r == "GET /repos/o/r/pulls/7";
+    assert_eq!(forge.requests().iter().filter(asked).count(), 4);
     assert_eq!(line(&note, "Head SHA:"), format!("- Head SHA: {head}"));
     // GitHub had not computed mergeability yet: unknown, not "MERGEABLE".
     for label in [
@@ -683,6 +700,49 @@ fn a_failed_lookup_guesses_nothing() {
     );
     assert!(errors.contains("check runs could not be read"), "{errors}");
     assert!(!errors.contains("test-token"), "{errors}");
+}
+
+#[test]
+fn a_mergeability_github_is_still_computing_is_asked_for_again() {
+    let repo = Repo::new();
+    let pr = |mergeable: Value, state: &str| {
+        json!({"state": "open", "mergeable": mergeable, "mergeable_state": state,
+               "head": {"sha": repo.head()}, "base": {"ref": "main"}})
+        .to_string()
+    };
+    let path = "/repos/o/r/pulls/7";
+    let forge = Forge::serve(vec![
+        ("GET", path.into(), pr(Value::Null, "unknown")),
+        ("GET", path.into(), pr(json!(true), "clean")),
+    ]);
+    let output = repo.verlato(&["handoff", "--pr", "7"], &forge.env());
+    let note = stdout(&output);
+    assert_eq!(line(&note, "Mergeable:"), "- Mergeable: MERGEABLE");
+    assert_eq!(line(&note, "Merge state:"), "- Merge state: CLEAN");
+    assert!(!stderr(&output).contains("has not computed"));
+    let asked = |r: &&String| *r == "GET /repos/o/r/pulls/7";
+    assert_eq!(forge.requests().iter().filter(asked).count(), 2);
+}
+
+#[test]
+fn a_closed_pull_request_is_not_waited_for() {
+    let repo = Repo::new();
+    for (merged, how) in [(true, "merged"), (false, "closed")] {
+        let pr = json!({"state": "closed", "merged": merged,
+                        "mergeable": null, "mergeable_state": "unknown",
+                        "head": {"sha": repo.head()}, "base": {"ref": "main"}});
+        let forge = Forge::serve(vec![("GET", "/repos/o/r/pulls/7".into(), pr.to_string())]);
+        let output = repo.verlato(&["handoff", "--pr", "7"], &forge.env());
+        assert_eq!(line(&stdout(&output), "Mergeable:"), "- Mergeable: unknown");
+        let errors = stderr(&output);
+        assert!(
+            errors.contains(&format!("Pull request #7 is already {how}")),
+            "{errors}"
+        );
+        assert!(!errors.contains("run again"), "{errors}");
+        let asked = |r: &&String| *r == "GET /repos/o/r/pulls/7";
+        assert_eq!(forge.requests().iter().filter(asked).count(), 1);
+    }
 }
 
 #[test]

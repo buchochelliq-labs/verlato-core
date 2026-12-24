@@ -750,11 +750,30 @@ pub struct ForgeState {
     pub notes: Vec<String>,
 }
 
+/// The pauses before asking GitHub again for a mergeability it is still computing. The first
+/// request for a pull request is what starts that computation, so one request often has none.
+const MERGEABILITY_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(3),
+];
+
+fn is_closed(pr: &Value) -> bool {
+    pr.get("state").and_then(Value::as_str) == Some("closed")
+}
+
+/// Whether GitHub's answer for a pull request has both parts of its mergeability.
+fn has_mergeability(pr: &Value) -> bool {
+    let state = pr.get("mergeable_state").and_then(Value::as_str);
+    pr.get("mergeable").is_some_and(Value::is_boolean)
+        && state.is_some_and(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case(UNKNOWN))
+}
+
 /// Read a pull request's state with read-only requests. A request that fails leaves its fields
 /// unread, with a note; nothing is inferred from what was read.
 pub fn read_forge_state(api: &GitHubApi, number: i64) -> ForgeState {
     let mut state = ForgeState::default();
-    let pr = match api.pull_request_state(number) {
+    let mut pr = match api.pull_request_state(number) {
         Ok(pr) => pr,
         Err(error) => {
             state.notes.push(format!(
@@ -763,6 +782,18 @@ pub fn read_forge_state(api: &GitHubApi, number: i64) -> ForgeState {
             return state;
         }
     };
+    // A closed pull request has nothing left to merge: don't wait for it.
+    for wait in MERGEABILITY_WAITS {
+        if has_mergeability(&pr) || is_closed(&pr) {
+            break;
+        }
+        std::thread::sleep(wait);
+        match api.pull_request_state(number) {
+            Ok(newer) => pr = newer,
+            // What was read stands; the mergeability stays unknown.
+            Err(_) => break,
+        }
+    }
     let text = |pointer: &str| {
         pr.pointer(pointer)
             .and_then(Value::as_str)
@@ -785,10 +816,18 @@ pub fn read_forge_state(api: &GitHubApi, number: i64) -> ForgeState {
         .map(|s| s.to_uppercase())
         .filter(|s| s != "UNKNOWN");
     if state.mergeable.is_none() || state.merge_state.is_none() {
-        state.notes.push(
+        state.notes.push(if is_closed(&pr) {
+            let how = match pr.get("merged").and_then(Value::as_bool) {
+                Some(true) => "merged",
+                _ => "closed",
+            };
+            format!(
+                "Pull request #{number} is already {how}, so GitHub reports no mergeability for it."
+            )
+        } else {
             "GitHub has not computed the pull request's mergeability yet; run again in a moment."
-                .into(),
-        );
+                .into()
+        });
     }
     match api.review_state(number) {
         Ok((decision, unresolved, _)) => {

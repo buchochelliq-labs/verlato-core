@@ -80,11 +80,14 @@ A state field gets its value, in this order, from:
    flags, which the REST API does not have). When a check name appears more than once on the
    head, it also reads the head's workflow runs (`actions: read` in a private repository), to
    leave out the checks a newer run replaced; if it cannot, it counts them all and says so on
-   stderr. It changes nothing.
+   stderr. GitHub starts computing an open pull request's mergeability when it is first
+   asked, so while there is none Verlato asks again, up to three times over about six seconds.
+   It changes nothing.
 
 **A field with no source prints `unknown`.** Verlato does not guess: no token means every
 state field is `unknown`; a mergeability GitHub has not computed yet is `unknown`, not
-`MERGEABLE`; a check run Verlato did not read is never counted as passed. Why a field is
+`MERGEABLE`, and so is that of a pull request already merged or closed, when GitHub reports
+none; a check run Verlato did not read is never counted as passed. Why a field is
 unknown is printed on stderr.
 
 With `--pr` and no `--base`, the range starts at the pull request's base branch
@@ -215,8 +218,8 @@ Things to know:
 - **The job itself** is still running while it writes the note, so Verlato leaves it out of the
   checks. It finds it as the workflow run's only job in progress; if other jobs of the same
   workflow run at that moment, give this one no `name`, or it is counted too and stderr says so.
-- **Timing.** Right after a push GitHub has not computed mergeability, and the checks have
-  not finished: the first note says `unknown` and `N pending`. Run the job again when that
+- **Timing.** Right after a push the checks have not finished, and GitHub may need longer than
+  Verlato waits to compute mergeability: the first note says `N pending`, and may say `unknown`. Run the job again when that
   changes (the `pull_request_review` trigger above, a `workflow_run` trigger on your CI
   workflow, or a re-run), or add `--check` to a later job that must not pass on an incomplete
   note.
