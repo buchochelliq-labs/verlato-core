@@ -639,6 +639,55 @@ pub fn latest_checks(runs: Vec<Value>, workflow_runs: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The GitHub Actions job this process runs in, from the runner's environment.
+struct OwnJob {
+    run_id: String,
+    job: String,
+}
+
+impl OwnJob {
+    fn from_env() -> Option<Self> {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        (env("GITHUB_ACTIONS")? == "true").then_some(())?;
+        Some(OwnJob {
+            run_id: env("GITHUB_RUN_ID")?,
+            job: env("GITHUB_JOB").unwrap_or_default(),
+        })
+    }
+}
+
+/// Take the job that is writing the note out of the head's checks: it is always still running
+/// while it writes, so with it no note could say that nothing blocks. It is the one check of
+/// this workflow run that is in progress. When several jobs of the run are, it is the one
+/// named like the job's id (a job with no `name`); when that does not settle it either, nothing
+/// is taken out, and the answer is `false`.
+fn without_own_job(runs: &mut Vec<Value>, own: &OwnJob) -> bool {
+    let of_this_run = format!("/actions/runs/{}/job/", own.run_id);
+    let text = |run: &Value, key: &str| {
+        run.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let mut running: Vec<usize> = (0..runs.len())
+        .filter(|&i| {
+            text(&runs[i], "details_url").contains(&of_this_run)
+                && text(&runs[i], "status").eq_ignore_ascii_case("in_progress")
+        })
+        .collect();
+    if running.len() > 1 {
+        running.retain(|&i| text(&runs[i], "name") == own.job);
+        if running.len() != 1 {
+            return false;
+        }
+    }
+    // None: the run's checks are on another commit than the pull request's head.
+    if let [index] = running[..] {
+        runs.remove(index);
+    }
+    true
+}
+
 /// Classify the head's check runs. A run that has not completed is pending; `success` passed;
 /// `skipped` and `neutral` are skipped; every other conclusion failed.
 pub fn summarize_checks(runs: &[Value]) -> CheckSummary {
@@ -762,6 +811,14 @@ pub fn read_forge_state(api: &GitHubApi, number: i64) -> ForgeState {
                              run replaced are counted too ({error:#})."
                         )),
                     }
+                }
+                // After the replaced checks: this job's own check is what replaced its older ones.
+                if OwnJob::from_env().is_some_and(|own| !without_own_job(&mut runs, &own)) {
+                    state.notes.push(
+                        "Several jobs of this workflow run are in progress and which one writes \
+                         this note is not clear, so it is counted as still running."
+                            .into(),
+                    );
                 }
                 state.checks = Some(summarize_checks(&runs));
             }
@@ -1400,6 +1457,56 @@ mod tests {
         // A check the newer run has not reached leaves the older one's result.
         let unreached = vec![check(1, "test", 10), check(2, "lint", 20)];
         assert_eq!(ids(unreached, &same), [1, 2]);
+    }
+
+    #[test]
+    fn the_job_that_writes_the_note_is_not_counted() {
+        let check = |name: &str, run: u64, status: &str| {
+            json!({"name": name, "status": status,
+                   "details_url": format!("https://github.com/o/r/actions/runs/{run}/job/9")})
+        };
+        let own = OwnJob {
+            run_id: "77".into(),
+            job: "note".into(),
+        };
+        let left = |mut runs: Vec<Value>| -> (bool, Vec<String>) {
+            let clear = without_own_job(&mut runs, &own);
+            let names = runs.iter().map(|r| r["name"].as_str().unwrap().to_owned());
+            (clear, names.collect())
+        };
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // Only this run's job in progress goes: not its finished or queued jobs, nor another
+        // run's, also when that run's id starts with this one's.
+        assert_eq!(
+            left(vec![
+                check("Draft the note", 77, "in_progress"),
+                check("lint", 77, "completed"),
+                check("later", 77, "queued"),
+                check("rust", 778, "in_progress"),
+            ]),
+            (true, names(&["lint", "later", "rust"]))
+        );
+        // Two in progress: the one named like the job's id.
+        assert_eq!(
+            left(vec![
+                check("lint", 77, "in_progress"),
+                check("note", 77, "in_progress"),
+            ]),
+            (true, names(&["lint"]))
+        );
+        // Not clear which one: all are kept.
+        assert_eq!(
+            left(vec![
+                check("lint", 77, "in_progress"),
+                check("Draft the note", 77, "in_progress"),
+            ]),
+            (false, names(&["lint", "Draft the note"]))
+        );
+        // The run's checks are on another commit.
+        assert_eq!(
+            left(vec![check("rust", 5, "in_progress")]),
+            (true, names(&["rust"]))
+        );
     }
 
     #[test]

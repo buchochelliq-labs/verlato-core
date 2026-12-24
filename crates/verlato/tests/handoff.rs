@@ -524,6 +524,59 @@ fn a_replaced_run_is_not_counted() {
     assert!(said.contains("workflow runs could not be read"), "{said}");
 }
 
+/// In GitHub Actions the job that writes the note is itself a running check of the head. It does
+/// not keep the note from saying that nothing blocks, and neither does its own replaced run.
+#[test]
+fn the_notes_own_job_is_not_a_blocker() {
+    let repo = Repo::new();
+    let head = repo.head();
+    let url = |run: u64| format!("https://github.com/o/r/actions/runs/{run}/job/1");
+    let forge = Forge::pull_request_with(
+        &head,
+        "clean",
+        json!("APPROVED"),
+        &[],
+        json!([
+            run("rust", "success"),
+            {"name": "Draft the note", "status": "in_progress", "conclusion": null,
+             "details_url": url(77), "check_suite": {"id": 11}},
+            {"name": "Draft the note", "status": "completed", "conclusion": "cancelled",
+             "details_url": url(76), "check_suite": {"id": 10}},
+        ]),
+        vec![(
+            "GET",
+            "/repos/o/r/actions/runs".into(),
+            json!({"workflow_runs": [
+                {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 11, "run_number": 2},
+                {"workflow_id": 1, "event": "pull_request", "head_branch": "topic", "check_suite_id": 10, "run_number": 1},
+            ]})
+            .to_string(),
+        )],
+    );
+    let mut env = forge.env();
+    let outside = stdout(&repo.verlato(&["handoff", "--pr", "7"], &env));
+    assert_eq!(
+        line(&outside, "Remaining visible blocker:"),
+        "- Remaining visible blocker: 1 check still running"
+    );
+    env.extend([
+        ("GITHUB_ACTIONS", "true"),
+        ("GITHUB_RUN_ID", "77"),
+        ("GITHUB_JOB", "note"),
+    ]);
+    let output = repo.verlato(&["handoff", "--pr", "7"], &env);
+    let note = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        line(&note, "Validation summary:"),
+        "- Validation summary: 1 passed, 0 skipped, 0 failed"
+    );
+    assert_eq!(
+        line(&note, "Remaining visible blocker:"),
+        "- Remaining visible blocker: none"
+    );
+}
+
 #[test]
 fn without_a_token_every_state_field_is_unknown() {
     let repo = Repo::new();

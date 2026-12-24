@@ -21,6 +21,7 @@ column).
 | `GITHUB_TOKEN` or `GH_TOKEN` | token for the `github` PR adapter, PR title lookups and `handoff --pr` (else `gh auth token`; all read-only), and the GitHub Models provider | |
 | `VERLATO_GITHUB_LOOKUP` | `auto` (default) or `off`: look up merge-commit PRs' titles, bodies and labels on GitHub when a token is available (`github_lookup`, [details](../guide/concepts.md#pull-request-mapping)) | |
 | `VERLATO_GITHUB_API_URL` | GitHub REST API base URL (default `https://api.github.com`); `handoff --pr` sends its review query to `<base>/graphql` | |
+| `GITHUB_ACTIONS`, `GITHUB_RUN_ID`, `GITHUB_JOB` | set by GitHub Actions; `handoff --pr` leaves the job it runs in out of the checks it counts ([details](../guide/handoff.md)) | |
 | `VERLATO_COMMIT_INTENT_INFERENCE` | `off` or `low-signal` | `verlato.commitIntentInference` |
 | `VERLATO_FEEDBACK_INCLUDE_TEXT` | `1` keeps summary text in feedback events | `verlato.feedbackIncludeText` |
 | `VERLATO_SUMMARY_STYLE` | `prose` (default) or `evidence`: how model-free summaries are written (`summary_style`) | |
