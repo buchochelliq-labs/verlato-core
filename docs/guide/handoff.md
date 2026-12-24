@@ -61,7 +61,7 @@ There are two kinds of field, and Verlato keeps them apart.
 | `merge_state` | GitHub's merge state: `CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, `UNSTABLE`, `DRAFT`, ... |
 | `review_decision` | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `NONE` when the base branch requires no review |
 | `unresolved_review_threads` | how many review threads are not resolved |
-| `validation_summary` | the head's check runs, counted (`24 passed, 13 skipped, 0 failed`, plus `N pending` while some still run), then `--validation "…"`: what the author ran locally, marked `author:`. A check that a newer run of the same workflow replaced (same event and branch) is not counted |
+| `validation_summary` | the head's check runs, counted (`24 passed, 13 skipped, 0 failed`, plus `N pending` while some still run), then `--validation "…"`: what the author ran locally, marked `author:`. A check that a newer run of the same workflow replaced (same event and branch) is not counted, and in GitHub Actions neither is the job that writes the note |
 | `remaining_blocker` | what the fields above show: conflicts, a draft, a branch behind its base, failing or running checks, changes requested, a missing review, unresolved threads; `none` only when every one of them was read and shows nothing |
 
 A state field gets its value, in this order, from:
@@ -212,6 +212,9 @@ The same step with the GitHub CLI instead of `actions/github-script`:
 
 Things to know:
 
+- **The job itself** is still running while it writes the note, so Verlato leaves it out of the
+  checks. It finds it as the workflow run's only job in progress; if other jobs of the same
+  workflow run at that moment, give this one no `name`, or it is counted too and stderr says so.
 - **Timing.** Right after a push GitHub has not computed mergeability, and the checks have
   not finished: the first note says `unknown` and `N pending`. Run the job again when that
   changes (the `pull_request_review` trigger above, a `workflow_run` trigger on your CI
