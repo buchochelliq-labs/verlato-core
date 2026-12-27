@@ -164,35 +164,130 @@ output "ip" {
 """
 
 
-def _draft_items(repo: Path) -> list[dict]:
+def _draft(repo: Path, format: str, **env: str) -> str:
     run_env = {key: value for key, value in os.environ.items() if not key.startswith("VERLATO_")}
     run_env.update({
         "VERLATO_DIFF_ENGINE": "intentumdiff",
         "VERLATO_MODEL_PROVIDER": "stub",
         "VERLATO_SEMANTIC_CACHE_PATH": "off",
+        **env,
     })
     result = subprocess.run(
-        [sys.executable, "-m", "verlato", "draft", "json", "--base", "v1.0.0"],
+        [sys.executable, "-m", "verlato", "draft", format, "--base", "v1.0.0"],
         cwd=repo, env=run_env, capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stderr[-2000:]
-    return [item for section in json.loads(result.stdout)["sections"] for item in section["items"]]
+    return result.stdout
 
 
-def test_terraform_renames_are_possible_api_breaks(tmp_path: Path):
-    """Issue #23: a renamed Terraform resource is named by its address and flagged."""
+def _draft_items(repo: Path, **env: str) -> list[dict]:
+    draft = json.loads(_draft(repo, "json", **env))
+    return [item for section in draft["sections"] for item in section["items"]]
+
+
+def _terraform_rename(tmp_path: Path) -> Path:
     renamed = _TERRAFORM.replace('"web"', '"app"').replace("aws_instance.web", "aws_instance.app")
     added = renamed + '\nresource "aws_s3_bucket" "logs" {\n  bucket = "logs"\n}\n'
-    repo = _repo(tmp_path, {"main.tf": _TERRAFORM}, {"main.tf": added})
-    semantic = _semantic(repo)
+    return _repo(tmp_path, {"main.tf": _TERRAFORM}, {"main.tf": added})
+
+
+def test_terraform_renames_are_possible_api_breaks_without_rules(tmp_path: Path):
+    """Issue #23: a renamed Terraform resource is named by its address and flagged."""
+    repo = _terraform_rename(tmp_path)
+    semantic = _semantic(repo, VERLATO_SEMVER_RULES="off")
     assert semantic["renamed_symbols"] == ["aws_instance.web -> aws_instance.app in main.tf"]
     assert semantic["added_symbols"] == ["aws_s3_bucket.logs in main.tf"]
     assert "non_api_symbols" not in semantic
+    assert "model_changes" not in semantic
     assert "possible API break" in semantic["summary"]
-    [item] = _draft_items(repo)
+    [item] = _draft_items(repo, VERLATO_SEMVER_RULES="off")
     assert "(possible breaking change)" in item["summary"]
     assert item["status"] == "needs-review"
     assert "`aws_instance.web` renamed to `aws_instance.app` may break callers" in item["bump_reason"]
+
+
+def test_terraform_renames_are_major_under_the_default_rules(tmp_path: Path):
+    """Issue #24: the built-in `hcl` ruleset decides a renamed resource is a major change."""
+    repo = _terraform_rename(tmp_path)
+    semantic = _semantic(repo)
+    findings = [(c["symbol"], c["rule"], c["bump"]) for c in semantic["model_changes"]]
+    assert findings == [
+        ("aws_instance.app", "renamed", "major"),
+        ("aws_s3_bucket.logs", "added", "minor"),
+    ]
+    assert semantic["model_changes"][0]["old_symbol"] == "aws_instance.web"
+    assert semantic["rule_bump"] == "major"
+    assert "possible API break" not in semantic["summary"]
+    [item] = _draft_items(repo)
+    assert item["semver"] == "major"
+    assert item["summary"] == "Renamed `aws_instance.web` to `aws_instance.app`; added `aws_s3_bucket.logs`."
+    assert item["bump_reason"] == (
+        "Major bump: a breaking change (semver rules); `aws_instance.web` renamed to `aws_instance.app`."
+    )
+
+
+_SCHEMA = """table "users" {
+  schema = schema.public
+  column "email" {
+    type = varchar(512)
+    null = false
+  }
+  column "display_name" {
+    type = text
+  }
+}
+"""
+
+
+def _schema_history(tmp_path: Path) -> Path:
+    """The issue #24 history, in an HCL schema: three `wip` commits after the tag."""
+    repo = _repo(tmp_path, {"schema.hcl": _SCHEMA}, {"schema.hcl": _SCHEMA.replace("display_name", "full_name")})
+    _git(repo, "commit", "-q", "--amend", "-m", "wip")
+    narrowed = _SCHEMA.replace("display_name", "full_name").replace("varchar(512)", "varchar(255)")
+    (repo / "schema.hcl").write_text(narrowed)
+    _git(repo, "commit", "-q", "-am", "wip")
+    nickname = '  column "nickname" {\n    type = text\n    null = true\n  }\n'
+    (repo / "schema.hcl").write_text(narrowed.replace('  column "email" {', nickname + '  column "email" {'))
+    _git(repo, "commit", "-q", "-am", "wip")
+    return repo
+
+
+def test_schema_changes_set_the_release_level_and_say_why(tmp_path: Path):
+    """Issues #24 and #25: added, renamed and narrowed columns, end to end."""
+    repo = _schema_history(tmp_path)
+    (repo / "verlato.json").write_text(json.dumps({"semver_rules": {"hcl": "declarative"}}))
+    [item] = _draft_items(repo)
+    assert item["semver"] == "major"
+    assert item["summary"] == (
+        "Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` "
+        "from `varchar(512)` to `varchar(255)`; added `users.nickname`."
+    )
+    assert item["bump_reason"] == (
+        "Major bump: a breaking change (semver rules); `users.display_name` renamed to "
+        "`users.full_name`; `users.email` type narrowed."
+    )
+    preview = _draft(repo, "preview")
+    assert (
+        "- Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` from "
+        "`varchar(512)` to `varchar(255)`; added `users.nickname`. Major bump: `users.display_name` "
+        "renamed to `users.full_name`; `users.email` type narrowed."
+    ) in preview
+
+
+def test_semver_rules_are_configurable(tmp_path: Path):
+    """Issue #24: `semver_rules` levels override the preset, and a language can be turned off."""
+    repo = _schema_history(tmp_path)
+    (repo / "verlato.json").write_text(json.dumps({
+        "semver_rules": {"hcl": {"bumps": {"renamed": "minor", "type_narrowed": "minor"}}},
+    }))
+    [item] = _draft_items(repo)
+    assert item["semver"] == "minor"
+    assert item["bump_reason"] == (
+        "Minor bump: a behaviour change (semver rules); `users.display_name` renamed to "
+        "`users.full_name`; `users.email` type narrowed; optional `users.nickname` added."
+    )
+    (repo / "verlato.json").write_text(json.dumps({"semver_rules": {"hcl": "off"}}))
+    assert "model_changes" not in _semantic(repo)
 
 
 def test_breaking_items_explain_their_bump(tmp_path: Path):

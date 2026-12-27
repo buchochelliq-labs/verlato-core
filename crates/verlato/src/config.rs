@@ -35,6 +35,8 @@ pub struct Config {
     pub changelog: crate::changelog::ChangelogConfig,
     /// How changes without a Conventional Commit are treated (`conventional_commits`).
     pub conventional_commits: crate::changelog::ConventionalMode,
+    /// Per-language semver rulesets for declarative files (`semver_rules`, issue #24).
+    pub semver_rules: crate::rules::SemverRules,
     pub targets: IndexMap<String, OutputTarget>,
     pub raw: Value,
 }
@@ -70,6 +72,7 @@ impl Default for Config {
             summary_style: crate::prose::SummaryStyle::Prose,
             changelog: crate::changelog::ChangelogConfig::default(),
             conventional_commits: crate::changelog::ConventionalMode::Infer,
+            semver_rules: crate::rules::SemverRules::default(),
             targets,
             raw: Value::Null,
         }
@@ -139,6 +142,8 @@ pub fn load(cwd: &Path) -> Result<Config> {
                 )
             })?;
     }
+    config.semver_rules = crate::rules::SemverRules::from_raw(raw.get("semver_rules"))
+        .with_context(|| format!("Invalid config in {}", path.display()))?;
     if let Some(v) = raw.get("feedback_include_text").and_then(Value::as_bool) {
         config.feedback_include_text = v;
     }
@@ -252,6 +257,22 @@ impl Config {
                 .get("split_prs_by_area")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+        }
+    }
+
+    /// The semver rulesets in effect: `VERLATO_SEMVER_RULES=off` turns them all off; otherwise
+    /// config (`semver_rules`) laid over the built-in defaults.
+    pub fn semver_rules(&self) -> crate::rules::SemverRules {
+        match std::env::var("VERLATO_SEMVER_RULES") {
+            Ok(v)
+                if matches!(
+                    v.trim().to_lowercase().as_str(),
+                    "0" | "off" | "false" | "no"
+                ) =>
+            {
+                crate::rules::SemverRules::off()
+            }
+            _ => self.semver_rules.clone(),
         }
     }
 

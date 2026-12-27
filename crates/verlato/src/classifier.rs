@@ -182,6 +182,9 @@ pub fn classify(
             parsed.first().map(|p| p.kind.as_str()),
             intent_kind.as_deref(),
         );
+        if apply_semver_rules(semantic, &mut d, &mut commit_signals, true) {
+            semantic_decided = true;
+        }
     }
 
     // A version bump, derived activation events or regrouped menus, with changelogs and tests:
@@ -286,6 +289,11 @@ pub fn classify(
         summary = decision.summary;
         // A confident model summary or classification must not lift the review cap.
         d.confidence = cap_for_semantic_review(semantic, &d.kind, decision.confidence);
+    }
+    // Neither a model nor a later deterministic step (security, docs-only) lowers the release
+    // level the semver rules set.
+    if let Some(semantic) = semantic {
+        apply_semver_rules(semantic, &mut d, &mut commit_signals, false);
     }
     if style == crate::prose::SummaryStyle::Prose && summary == diff.summary {
         // No model summary was accepted: write the release-note sentence.
@@ -449,6 +457,48 @@ fn apply_semantic_evidence(
         signals.push("semantic:cross-file".into());
     }
     decided
+}
+
+/// Raise the item to at least the release level its semver-rule findings imply (issue #24),
+/// whatever the commit message or a model says; `major` makes it breaking. With `record`, the
+/// rules that fired are named in the signals (`semantic:rule:type_narrowed`). Returns whether
+/// the rules decided anything.
+fn apply_semver_rules(
+    semantic: &SemanticEvidence,
+    d: &mut Decision,
+    signals: &mut Vec<String>,
+    record: bool,
+) -> bool {
+    use crate::rules::{level_rank, max_level};
+    let Some(level) = semantic.rule_bump.as_deref() else {
+        return false;
+    };
+    if record {
+        for change in &semantic.model_changes {
+            let signal = format!("semantic:rule:{}", change.rule);
+            if level_rank(&change.bump) > 0 && !signals.contains(&signal) {
+                signals.push(signal);
+            }
+        }
+    }
+    let raised = max_level(&d.semver, level).to_owned();
+    if level == "major" {
+        d.kind = "breaking".into();
+        d.audience = "external".into();
+        d.confidence = d.confidence.max(0.86);
+    } else if level_rank(&raised) > level_rank(&d.semver) {
+        // Only additions at this level: a "changed" item adds something.
+        let additions = semantic
+            .deciding_model_changes(level)
+            .iter()
+            .all(|c| c.change == "added");
+        if d.kind == "changed" && additions {
+            d.kind = "added".into();
+        }
+        d.confidence = d.confidence.max(0.74);
+    }
+    d.semver = raised;
+    true
 }
 
 /// Whether the changeset only changes manifests mechanically (`Commit::mechanical_files`), plus
@@ -901,5 +951,105 @@ mod tests {
             kind_of(&group(MERGE, "fix/x", "Do a thing", "", &["feature"])).0,
             "added"
         );
+    }
+
+    /// #24: the semver rules set a floor under the release level: a `fix:` commit that
+    /// narrows a column is major and breaking, and an addition-only minor is "added".
+    #[test]
+    fn semver_rules_raise_the_release_level() {
+        use crate::semantic::{CommitSemantics, FileSemantics, ModelChange};
+        let ruled = |subject: &str, changes: Vec<ModelChange>| {
+            let files = vec![ChangedFile {
+                path: "schema.hcl".into(),
+                status: "modified".into(),
+                patch: String::new(),
+            }];
+            let mut digest = CommitSemantics::new(&"b".repeat(40), Some("p"), "x");
+            digest.files.push(FileSemantics {
+                path: "schema.hcl".into(),
+                old_path: "schema.hcl".into(),
+                language: "hcl".into(),
+                group_counts: [("MEANINGFUL_CHANGE".to_owned(), 1)].into(),
+                meaningful_change_types: [("MODIFICATION".to_owned(), 1)].into(),
+                has_semantic_changes: true,
+                model_changes: changes,
+                ..FileSemantics::default()
+            });
+            let group = ChangeGroup {
+                pr: None,
+                commits: vec![Commit {
+                    sha: "b".repeat(40),
+                    message: subject.into(),
+                    files: files.clone(),
+                    semantics: Some(digest),
+                    ..Commit::default()
+                }],
+                files,
+                grouping_reason: "single commit".into(),
+            };
+            classify(
+                &group,
+                "v1",
+                "HEAD",
+                None,
+                crate::prose::SummaryStyle::Prose,
+            )
+        };
+        let change = |symbol: &str, change: &str, rule: &str, bump: &str| ModelChange {
+            symbol: symbol.into(),
+            change: change.into(),
+            file: "schema.hcl".into(),
+            old_symbol: None,
+            before: (change == "type_changed").then(|| "varchar(512)".into()),
+            after: (change == "type_changed").then(|| "varchar(255)".into()),
+            rule: rule.into(),
+            bump: bump.into(),
+        };
+        let narrowed = ruled(
+            "fix: limit email length",
+            vec![change(
+                "users.email",
+                "type_changed",
+                "type_narrowed",
+                "major",
+            )],
+        );
+        assert_eq!(narrowed.classification.kind, "breaking");
+        assert_eq!(narrowed.classification.semver, "major");
+        assert!(narrowed
+            .evidence
+            .commit_signals
+            .contains(&"semantic:rule:type_narrowed".to_owned()));
+        assert_eq!(
+            narrowed.content.summary,
+            "Limited email length. Changed the type of `users.email` from `varchar(512)` to \
+             `varchar(255)`."
+        );
+
+        let added = ruled(
+            "wip",
+            vec![change("users.nickname", "added", "added_optional", "minor")],
+        );
+        assert_eq!(added.classification.kind, "added");
+        assert_eq!(added.classification.semver, "minor");
+        assert_eq!(added.content.summary, "Added `users.nickname`.");
+
+        // A level the commit already exceeds is kept.
+        let feat = ruled(
+            "feat!: new schema",
+            vec![change("users.nickname", "added", "added_optional", "minor")],
+        );
+        assert_eq!(feat.classification.semver, "major");
+        // A rule set to `none` changes nothing.
+        let none = ruled(
+            "fix: tidy",
+            vec![change("users.nickname", "added", "added_optional", "none")],
+        );
+        assert_eq!(none.classification.semver, "patch");
+        assert!(!none
+            .evidence
+            .commit_signals
+            .iter()
+            .any(|s| s.starts_with("semantic:rule:")));
     }
 }

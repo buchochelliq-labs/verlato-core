@@ -18,18 +18,25 @@ For each commit, Verlato keeps a **digest**:
   signature;
 - **guardrail violations**: changes to protected settings declared in the repository's
   `intentumdiff.yaml`;
+- **semver-rule findings** (`model_changes`), for a file whose language has a
+  [semver ruleset](../reference/configuration.md#semver_rules): definitions renamed, removed,
+  added, changed type or made required, each with the rule that fired and the release level it
+  implies;
 - **unreviewed files**, with the engine's reason (they are reported, never silently dropped).
   Each has a kind: `no_parser`, `parse_error` (the parser could not read a side, usually
   incomplete or invalid syntax), `too_large`, `incomplete` or `pipeline_error`; see
   [Troubleshooting](../guide/troubleshooting.md#a-file-is-not-semantically-reviewed).
 
 Only structure and definition names are kept: no source bodies, literal values or
-IntentumDiff's raw change descriptions. Digests are cached per commit in
+IntentumDiff's raw change descriptions. The exception is a field's type before and after a type
+change (`varchar(512)` → `varchar(255)`), kept, at most 80 characters, for files with a
+semver ruleset. Digests are cached per commit in
 `.verlato_semantic_cache.json` (commits are immutable, so later runs only review new
 commits). The cache key holds the commit range, the engine version, the review options and a
 fingerprint of the parser bundle (SHA-256 over `parser_manifest.json` and every `.wasm`), so
 adding or upgrading a parser re-reviews the commits it affects instead of serving reviews made
-with the old one. The root commit is reviewed against the empty tree, so the files it holds are
+with the old one. With any semver ruleset in effect it also holds a fingerprint of the rulesets
+(`+r<fingerprint>`), so editing `semver_rules` re-reviews too. The root commit is reviewed against the empty tree, so the files it holds are
 additions. Files the engine cannot parse fall back to path and status evidence.
 
 ## Verdicts
@@ -97,9 +104,47 @@ Declarative sources are reviewed like code:
   example), Verlato records it as a rename of that definition, with the same possible-break
   signal as a renamed function.
 
-A possible break doesn't change the SemVer level on its own: like a renamed function, it caps
-the item's confidence so a reviewer decides. The item's `bump_reason` names it ("review:
-`aws_instance.web` renamed to `aws_instance.app` may break callers").
+Without a semver ruleset, a possible break doesn't change the SemVer level on its own: like a
+renamed function, it caps the item's confidence so a reviewer decides. The item's `bump_reason`
+names it ("review: `aws_instance.web` renamed to `aws_instance.app` may break callers"). With
+the built-in `hcl` ruleset, the rename is a decided major change instead (next section).
+
+### Semver rules for schemas and data models
+
+For schemas, data models and infrastructure the compatibility rules are mechanical, so a
+[semver ruleset](../reference/configuration.md#semver_rules) turns declarative changes into a
+release level. By default the `declarative` preset applies to `hcl`, `proto` and `graphql`.
+
+1. **Digest:** for a file whose language has a ruleset, both revisions are parsed with the
+   bundle's parser. Definitions are collected with qualified names: nested ones are prefixed by
+   their enclosing definition (`users.email`) unless the parser already qualifies them, and
+   Terraform blocks are named by address. Each definition's attributes are read from its
+   attribute nodes (`type = varchar(255)`, `null = false`), or from type nodes for protobuf and
+   GraphQL. The two revisions are compared. Renamed definitions are paired by the engine's
+   renames. Failing that, a removed and an added definition of the same kind under the same
+   parent form a rename when they are the only such pair, or when they are the only two with the
+   same attributes (IntentumDiff reports a renamed declarative block as a deletion and an
+   addition, intentumdiff-core#339). Every finding is recorded in the file digest. If a
+   revision can't be parsed, the engine's added, removed and renamed symbols are used instead.
+2. **Evidence:** the changeset's evidence has the findings (`model_changes`) and the highest
+   level they imply (`rule_bump`). A definition added and removed again within the range is
+   left out. A file with findings is described by them, so its symbols are not also possible
+   API breaks.
+3. **Classification:** the item's SemVer is raised to at least `rule_bump`, whatever the commit
+   message or a model says. `major` makes the item a breaking change. A minor bump made only of
+   additions makes a "changed" item "added". The signals name each rule that fired
+   (`semantic:rule:type_narrowed`).
+4. **Release notes:** each finding is written with its qualified symbol and change. A
+   rule-decided major item is followed by the reason, and `bump_reason` names the findings that
+   set the level:
+
+```markdown
+### Breaking Changes
+- Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` from `varchar(512)` to `varchar(255)`; added `users.nickname`. Major bump: `users.display_name` renamed to `users.full_name`; `users.email` type narrowed.
+```
+
+Semantics a parser does not expose (constraints, foreign keys) are not compared beyond what
+attributes carry. Code languages keep the code rules.
 
 ## What models see
 

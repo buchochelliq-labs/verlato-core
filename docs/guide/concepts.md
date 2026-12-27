@@ -84,10 +84,43 @@ commits ──► changesets ──► change items ──► draft ──► CH
     never decides on its own. Sections, their titles and order, fragments and what happens to
     commits without a Conventional Commit message are configurable: see
     [Changelog sections and fragments](changelog.md).
+    Changes to schemas, data models and infrastructure follow
+    [semver rules](#schemas-and-data-models) instead: they set the item's SemVer level
+    directly.
 4. **Draft.** The items for a range form a **draft**: sections of items, plus the rendered
    Markdown for a changelog and for GitHub release notes.
 5. **Review and apply.** You accept, edit or hide items, then write the draft into a target
    file.
+
+## Schemas and data models
+
+For schemas, data models and infrastructure, the compatibility rules are mechanical. A renamed
+column breaks every query that reads it, and Terraform destroys and recreates a renamed
+resource. Verlato applies a **semver ruleset** to these files, so the release level and the
+note follow from what changed:
+
+| Change | Level |
+|---|---|
+| a definition removed or renamed | major |
+| a required field (not nullable, no default) added, or a field made required | major |
+| a type narrowed (`varchar(512)` → `varchar(255)`) or changed to an unrelated type | major |
+| a type widened, an optional field added, a new top-level definition | minor |
+
+By default the rules apply to Terraform and other HCL, protobuf and GraphQL. With three `wip`
+commits that rename `users.display_name`, narrow `users.email` and add a nullable
+`users.nickname` in an HCL schema, the draft reads:
+
+```markdown
+### Breaking Changes
+- Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` from `varchar(512)` to `varchar(255)`; added `users.nickname`. Major bump: `users.display_name` renamed to `users.full_name`; `users.email` type narrowed.
+```
+
+Without the rules the same history would be a patch, "Updated `schema.hcl`.". A third-party
+model language (such as `.mfl`) is opted in by its parser's plugin id, and every level can be
+changed: `"semver_rules": {"mfl": "declarative", "hcl": {"bumps": {"type_widened": "patch"}}}`.
+See [`semver_rules`](../reference/configuration.md#semver_rules) for the options and
+[Semantic evidence](../technical/semantic-evidence.md#semver-rules-for-schemas-and-data-models)
+for how definitions are compared.
 
 ## Summaries
 

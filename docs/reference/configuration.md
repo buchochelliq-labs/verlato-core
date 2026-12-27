@@ -132,6 +132,69 @@ has every built-in field with the labels listed in the guide.
 An unknown key, an empty or repeated field, or a label for a field that is not listed is a
 configuration error when `verlato handoff` runs.
 
+## semver_rules
+
+Per-language semver rulesets for schemas, data models and infrastructure. A ruleset says which
+declarative changes imply which release level: a renamed column or Terraform resource is major,
+an added optional field minor. It is keyed by the language id IntentumDiff reports for a file;
+for a third-party parser, that is its plugin id (`mfl`). Code languages keep the code rules,
+where a removed or renamed public symbol is a *possible* breaking change for a reviewer to
+confirm. See [Schemas and data models](../guide/concepts.md#schemas-and-data-models).
+
+Unconfigured, the `declarative` preset applies to `hcl` (Terraform, Atlas and other HCL),
+`proto` and `graphql`. `sql` is left out because SQL files are as often migrations and queries
+as schema definitions; it can be opted in. `"semver_rules": "off"` turns every ruleset off.
+
+```json
+{
+  "semver_rules": {
+    "mfl": "declarative",
+    "hcl": {"extends": "declarative", "bumps": {"type_widened": "patch"}},
+    "proto": "off"
+  }
+}
+```
+
+A language's value is `"declarative"`, `"off"` or an object:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `extends` | `declarative` | the levels to start from: `declarative`, or `none` (every rule at `none`) |
+| `bumps` | the preset's | rule → `major`, `minor`, `patch` or `none`, overriding the preset (table below) |
+| `definition_node_types` | `["block"]` | parser node types that are definitions (tables, columns, resources, fields) |
+| `attribute_node_types` | `["assignment", "attribute"]` | parser node types that are `key = value` attributes of a definition |
+| `value_node_types` | `{}` | parser node type → attribute key, for child nodes whose label is the value (protobuf's `type`, GraphQL's `field_type`) |
+| `type_attributes` | `["type"]` | attribute keys holding a field's type |
+| `default_attributes` | `["default"]` | attribute keys giving a field a default, so writers need not supply it |
+| `required_when` | `{"nullable": ["false"], "null": ["false"], "optional": ["false"], "required": ["true"]}` | attribute key → the values that make a field required |
+| `required_by_default` | `false` | whether a field without a `required_when` attribute is required |
+| `type_families` | `[]` | extra widening chains, narrowest first (`[["int32", "int64"]]`), checked before the built-in ones |
+
+The `proto` and `graphql` presets use those parsers' node types: messages, enums, services,
+fields and RPCs for protobuf; types, fields and enum values for GraphQL, with each field's type
+read from its type node.
+
+| Rule | A definition... | `declarative` |
+|---|---|---|
+| `removed` | was removed | major |
+| `renamed` | was renamed | major |
+| `added_required` | was added to an existing definition, is required and has no default | major |
+| `made_required` | became required without a default | major |
+| `type_narrowed` | changed to a narrower type: `varchar(512)` → `varchar(255)`, `decimal(12,2)` → `decimal(10,2)`, `bigint` → `int`, `text` → `varchar(n)` | major |
+| `type_changed` | changed to an unrelated type | major |
+| `type_widened` | changed to a wider type | minor |
+| `added_optional` | was added to an existing definition and is optional (nullable or defaulted) | minor |
+| `added` | was added at the top level (a table, a resource) | minor |
+
+Built-in widening chains: `tinyint` < `smallint` < `mediumint` < `int` < `bigint`, `int8` …
+`int64`, `uint8` … `uint64`, `float32` < `float64`, `real`/`float` < `double`, `char` <
+`varchar` < `text`, `date` < `timestamp`. Common aliases are folded (`integer`, `int4`,
+`character varying`, `double precision`). Two types with the same name compare their size
+arguments; `decimal`/`numeric` compare precision, scale and integer digits.
+
+An unknown key, preset, rule or level is a configuration error. `VERLATO_SEMVER_RULES=off`
+turns every ruleset off for one run.
+
 ## conventional_commits
 
 What happens to a change with neither a Conventional Commit message nor a PR label that names
