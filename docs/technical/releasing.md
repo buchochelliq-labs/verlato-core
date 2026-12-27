@@ -2,7 +2,8 @@
 
 Verlato releases with **rab**, the buchochelliq-labs Release Asset Bundle
 ([buchochelliq-labs/release-asset-bundle](https://github.com/buchochelliq-labs/release-asset-bundle)).
-`rab.yml` declares what is released; `python3 .github/rab/scripts/release.py tag` starts a release; the
+`rab.yml` declares what is released; the *start release* workflow (`.github/workflows/start-release.yml`),
+or `python3 .github/rab/scripts/release.py tag` from a machine, starts a release; the
 `release` workflow (`.github/workflows/release.yml`) checks it, reruns CI on the tagged commit, builds every
 artifact, publishes what is not yet published, and installs each package as a stranger would.
 
@@ -130,6 +131,14 @@ pin in the same commit.**
       Azure DevOps token) and `OVSX_PAT` (the Open VSX token).
 5. **GitHub Actions** must be able to run jobs (the organisation's Actions billing), including the
    `ubuntu-24.04-arm`, `macos-latest` and `windows-latest` runners the builds use.
+6. **Starting releases from GitHub** (the *start release* workflow) needs a GitHub App that can push tags,
+   because a tag pushed with a workflow's own `GITHUB_TOKEN` starts no other workflow:
+    - Create a GitHub App in the organisation (no webhook) with the repository permissions **Contents:
+      read and write** and **Actions: read**, and install it on `verlato-core` only.
+    - Create the environment **`release`** with the secrets `TAG_APP_CLIENT_ID` (the App's client ID) and
+      `TAG_APP_PRIVATE_KEY` (a private key generated for it). Limit its deployments to `main`, and add
+      yourself as a required reviewer if each start should be approved.
+    - If a ruleset protects `release-*` or the record tags, add the App to its bypass list.
 
 ## Cutting a release
 
@@ -140,17 +149,28 @@ pin in the same commit.**
    python3 .github/rab/scripts/release.py check
    ```
    Add the version's section to `CHANGELOG.md`. Merge the PR into `main`.
-2. On `main`:
+2. Start the release from GitHub: **Actions → start release → Run workflow**, on `main`.
+    - Leave **Only report what would be tagged** ticked first. The run's log shows what `release.py tag
+      --dry-run` would tag: each package skipped as already published, or tagged.
+    - Run it again with the box cleared. It runs `release.py tag` on the latest `main` with the App's token:
+      it pushes the record tags and `release-<version>`, which starts the `release` workflow, and follows that
+      run until every package is published (up to four hours). Approve the `pypi` and `marketplace`
+      deployments in the release run when it asks.
+    - Each run is a fresh checkout of `main`, so merge the release PR first. Starting it on another
+      branch fails.
+
+   From a machine instead, with the GitHub CLI signed in (`gh auth login`):
    ```sh
    git switch main && git pull
    python3 .github/rab/scripts/release.py status
    python3 .github/rab/scripts/release.py tag --dry-run
    python3 .github/rab/scripts/release.py tag
    ```
-   `tag` pushes the release and record tags and follows the run (it needs the GitHub CLI, `gh auth login`).
+   Both ways run the same `tag` command, so they can be mixed: a release started from GitHub can be finished
+   or retried from a machine, and the other way round.
 
-A published version is permanent: to fix a failed release, fix the cause and run `release.py tag` again (rab
-publishes only what is missing). See rab's
+A published version is permanent: to fix a failed release, fix the cause and start the release again (the
+workflow, or `release.py tag`; rab publishes only what is missing). See rab's
 [recovery guide](https://github.com/buchochelliq-labs/release-asset-bundle/blob/main/docs/recovery.md).
 
 ## Documentation site

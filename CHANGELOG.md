@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Changed
+- Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs
+  rab's `release.py tag` on `main`, a dry run by default, and pushes the tags with a GitHub App's token so the
+  release workflow starts. Starting from a machine with `release.py tag` still works.
+
+## Unreleased
+
 ### Added
 - `verlato handoff` prints a release handoff note for a range (`--base`/`--head`) or a pull request
   (`--pr`), as Markdown or JSON (`--format json`, `verlato.handoff.v1`): what the change is (summary,
