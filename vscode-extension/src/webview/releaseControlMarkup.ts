@@ -14,6 +14,7 @@ import type {
   RepositoryPullRequest,
   SemanticEvidence,
 } from "../client/types";
+import { canDescribe, fragmentName, fragmentPaths, isStandaloneFragment } from "../fragments";
 import { controlScript } from "./controlScript";
 import { viewStyles } from "./viewStyles";
 
@@ -470,6 +471,8 @@ function renderListBar(items: DraftItem[], modelBusy: boolean, commitCount: numb
         <button class="model-action" data-action="suggestAll"${modelBusy ? " disabled" : ""}>Suggest wording for every change</button>
         <button class="model-action" data-action="inferAllConventionalCommits"${modelBusy || commitCount < 1 ? " disabled" : ""}>Suggest a commit message for every commit</button>
         <hr>
+        <button data-action="addFragment">Add a release-note fragment</button>
+        <hr>
         <button data-action="preview">Open the full preview</button>
         <button data-action="openReleases">Show the notes as they will be written</button>
         <button data-action="refresh">Refresh tags, branches and commits</button>
@@ -527,6 +530,19 @@ function renderItem(
   const statusLabel = STATUS_LABELS[statusKey] ?? item.status;
   const edited = Boolean(item.edited_summary);
   const flags = group === "hidden" ? [] : semanticFlags(item);
+  const fragments = fragmentPaths(item);
+  const standaloneFragment = isStandaloneFragment(item);
+  const fragmentBadge = fragments.length
+    ? `<span class="badge fragment" title="${escapeHtml(standaloneFragment
+      ? `A release-note fragment written by a person: ${fragments.join(", ")}`
+      : `Its line comes from a release-note fragment: ${fragments.join(", ")}`)}">${standaloneFragment ? "Fragment" : "From a fragment"}</span>`
+    : "";
+  const fragmentMenu = fragments.map((path) => {
+    const name = escapeHtml(fragmentName(path));
+    const data = `data-path="${escapeHtml(path)}"`;
+    return `<button data-action="openFile" ${data} title="${escapeHtml(path)}">Open the fragment ${name}</button>
+          <button data-action="removeFragment" ${data} title="${escapeHtml(path)}">Delete the fragment ${name}</button>`;
+  }).join("");
   const meta: { text: string; title?: string }[] = [
     { text: item.area },
     {
@@ -548,12 +564,15 @@ function renderItem(
     <div class="item-head">
       <span class="badge status ${escapeHtml(statusKey)}" title="${escapeHtml(statusTitle(statusKey))}">${escapeHtml(statusLabel)}</span>
       ${edited && statusKey !== "edited" ? `<span class="badge" title="You changed the wording of this line">Edited</span>` : ""}
+      ${fragmentBadge}
       ${renderSemanticVerdictBadge(item.semantic)}
       <span class="spacer"></span>
       ${ref ? `<span class="item-ref">${escapeHtml(ref)}</span>` : ""}
     </div>
     <p class="summary" data-text="${escapeHtml(item.summary)}">${renderProse(item.summary)}</p>
-    <div class="item-title" title="${escapeHtml(item.title)}">From: ${escapeHtml(item.title)}</div>
+    ${standaloneFragment && fragments.length
+      ? `<div class="item-title" title="${escapeHtml(fragments[0])}">From the fragment ${escapeHtml(fragments[0])}</div>`
+      : `<div class="item-title" title="${escapeHtml(item.title)}">From: ${escapeHtml(item.title)}</div>`}
     ${flags.map((flag) => `<div class="flag">${renderIcon("warning")}<span>${escapeHtml(flag)}</span></div>`).join("")}
     ${group === "hidden" ? `<div class="hidden-notice">Left out: this change stays in the draft but will not be written to the notes.</div>` : ""}
     ${suggestion ? renderItemSuggestion(suggestion, modelBusy) : ""}
@@ -567,6 +586,8 @@ function renderItem(
           ${item.status === "needs-review" || group === "hidden" ? "" : `<button data-action="needsReview" data-item="${id}">Mark as needs review</button>`}
           ${item.status === "ready" || group === "hidden" ? "" : `<button data-action="ready" data-item="${id}">Mark as ready</button>`}
           ${edited ? `<button data-action="resetSummary" data-item="${id}">Go back to the generated wording</button>` : ""}
+          ${canDescribe(item) && group !== "hidden" ? `<button data-action="addFragmentFor" data-item="${id}">Write a release-note fragment for this change</button>` : ""}
+          ${fragmentMenu}
           <button data-action="prompt" data-item="${id}">Show what a model would be sent</button>
         </div>
       </details>
@@ -600,12 +621,17 @@ function renderWriteBar(state: ReleaseControlRenderState): string {
   const visible = items.filter((item) => itemGroup(item) !== "hidden").length;
   const version = state.range.version ?? state.document?.version ?? "Unreleased";
   const caution = review ? ` ${review === 1 ? "1 still needs" : `${review} still need`} review.` : "";
+  const fragmentCount = state.document?.fragments?.length ?? 0;
+  const fragmentNote = fragmentCount
+    ? `<p class="write-note">Writing to CHANGELOG.md uses ${plural(fragmentCount, "release-note fragment")}; Verlato then deletes, archives or keeps ${fragmentCount === 1 ? "it" : "them"} as <code>changelog.fragments.on_apply</code> says (deletes by default).</p>`
+    : "";
   return `<footer class="write-bar">
     <span class="write-label">Write <strong>${escapeHtml(version)}</strong> (${plural(visible, "note")}) to a file.${caution}</span>
     <div class="write-buttons">
       <button class="${review ? "" : "primary"}" data-action="applyChangelog"${state.busy ? " disabled" : ""} title="Add this release to your changelog file">CHANGELOG.md</button>
       <button data-action="applyRelease"${state.busy ? " disabled" : ""} title="Write the body of a GitHub release to your release file">Release file</button>
     </div>
+    ${fragmentNote}
   </footer>`;
 }
 

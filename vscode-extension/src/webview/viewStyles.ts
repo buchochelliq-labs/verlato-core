@@ -276,6 +276,8 @@ export function viewStyles(): string {
     .badge.ready, .badge.accepted, .badge.edited { --v-tone: var(--v-done); }
     .badge.hidden { --v-tone: var(--v-muted); color: var(--v-muted); }
     .badge.cached, .badge.provisional { border-style: dashed; }
+    .badge.fragment { border-color: color-mix(in srgb, var(--v-info) 60%, var(--v-line)); }
+    .write-note { margin: 0; color: var(--v-muted); font-size: var(--v-small); }
     .badge.semantic-behavioral { border-color: color-mix(in srgb, var(--v-review) 60%, var(--v-line)); }
     .badge.semantic-additive { border-color: color-mix(in srgb, var(--v-done) 60%, var(--v-line)); }
     .badge.request-status { display: inline-flex; align-items: center; gap: 4px; border-color: transparent; color: var(--v-fg); background: color-mix(in srgb, var(--v-tone, var(--v-muted)) 22%, transparent); }

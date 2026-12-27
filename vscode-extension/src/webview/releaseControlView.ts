@@ -5,6 +5,7 @@ import {
   CommandRequestSnapshot,
   ConventionalCommitDraft,
   DraftDocument,
+  DraftItem,
   DraftRangeRequest,
   DraftSuggestionItem,
   DraftSuggestionPreview,
@@ -17,6 +18,7 @@ import { McpServerController, notRunningStatus } from "../mcpServer";
 import { type NotificationAction, handleNotificationAction, showErrorNotification, showSuccessNotification } from "../notifications";
 import { ROOT_BASE, buildReleaseControlHtml } from "./releaseControlMarkup";
 import { PreviewPanel } from "./previewPanel";
+import { describeConsumedFragments, fragmentName, promptForFragment } from "../fragments";
 
 const SUGGESTION_CACHE_WARM_DELAY_MS = 100;
 
@@ -184,6 +186,43 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     await this.apply(target);
   }
 
+  /**
+   * Ask for a release-note fragment and write it through the runtime (`fragment.new`), then draft
+   * again so it shows. With `itemId`, the fragment describes that change of the draft.
+   */
+  async addFragment(itemId?: string): Promise<void> {
+    const target = itemId ? this.findItem(itemId) : undefined;
+    const request = await promptForFragment(
+      {
+        pick: (items, options) => Promise.resolve(vscode.window.showQuickPick(items, { ...options, matchOnDescription: true, matchOnDetail: true })),
+        input: (options) => Promise.resolve(vscode.window.showInputBox({ ...options, ignoreFocusOut: true })),
+      },
+      this.document,
+      target,
+    );
+    if (!request) {
+      return;
+    }
+    let written: string | undefined;
+    await this.runBusy(async () => {
+      const fragment = await this.client.newFragment(request);
+      written = fragment.path;
+      if (this.document && this.hasSelectedBase()) {
+        const document = await this.client.getDraft(this.range);
+        this.refresh(document, undefined, this.client.getModelSettings());
+        this.previewPanel.update(document);
+      }
+      this.statusMessage = `Added the release-note fragment ${fragment.path}. Commit it with your change; writing the changelog uses it.`;
+    });
+    if (written) {
+      const path = written;
+      await handleNotificationAction(
+        await this.notifySuccess(`Verlato added ${path}.`, "Open File"),
+        { "Open File": async () => this.openWorkspaceFile(path) },
+      );
+    }
+  }
+
   async discardReviewDecisions(): Promise<void> {
     await this.clearWorkingState();
   }
@@ -248,6 +287,14 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
     }
     if (message.type === "openFile" && message.path) {
       await this.openWorkspaceFile(message.path);
+      return;
+    }
+    if (message.type === "addFragment") {
+      await this.addFragment(message.itemId);
+      return;
+    }
+    if (message.type === "removeFragment" && message.path) {
+      await this.removeFragment(message.path);
       return;
     }
     if (message.type === "editSummary" && message.itemId && message.text) {
@@ -447,7 +494,8 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       const result = await this.client.applyDraft(this.range, target);
       resultPath = this.workspaceRelative(result.path);
       this.lastAppliedPath = resultPath;
-      this.statusMessage = `Wrote ${this.range.version || "the notes"} to ${resultPath}. Check the change in Source Control and commit it.`;
+      const consumed = describeConsumedFragments(result);
+      this.statusMessage = `Wrote ${this.range.version || "the notes"} to ${resultPath}.${consumed ? ` ${consumed}` : ""} Check the change in Source Control and commit it.`;
     });
     if (resultPath) {
       const appliedPath = resultPath;
@@ -795,6 +843,34 @@ export class ReleaseControlViewProvider implements vscode.WebviewViewProvider {
       this.statusMessage = undefined;
       this.refresh(document, undefined, this.client.getModelSettings());
       this.previewPanel.update(document);
+    });
+  }
+
+  private findItem(itemId: string): DraftItem | undefined {
+    return this.document?.sections.flatMap((section) => section.items).find((item) => item.id === itemId);
+  }
+
+  private async removeFragment(path: string): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || path.startsWith("/") || path.split("/").includes("..")) {
+      return;
+    }
+    const confirmed = await vscode.window.showWarningMessage(
+      `Delete the release-note fragment ${fragmentName(path)}?`,
+      { modal: true, detail: `${path} is deleted (you can restore it from Source Control). The change it describes goes back to its generated line.` },
+      "Delete",
+    );
+    if (confirmed !== "Delete") {
+      return;
+    }
+    await this.runBusy(async () => {
+      await vscode.workspace.fs.delete(vscode.Uri.joinPath(folder.uri, path), { useTrash: true });
+      if (this.document && this.hasSelectedBase()) {
+        const document = await this.client.getDraft(this.range);
+        this.refresh(document, undefined, this.client.getModelSettings());
+        this.previewPanel.update(document);
+      }
+      this.statusMessage = `Deleted the release-note fragment ${path}.`;
     });
   }
 

@@ -9,6 +9,8 @@ import {
   ApplyResult,
   ClearSuggestionCacheResult,
   ClearWorkingStateResult,
+  NewFragmentRequest,
+  ReleaseNoteFragment,
   ClientStatus,
   CommandLogEntry,
   CommandRequestSnapshot,
@@ -313,6 +315,39 @@ export class VerlatoClient implements vscode.Disposable {
         "--metadata-json",
         JSON.stringify(metadata),
       ]),
+    );
+  }
+
+  /** The repository's release-note fragments (`changelog.fragments.directory`). */
+  async listFragments(): Promise<ReleaseNoteFragment[]> {
+    return this.runServiceJson<ReleaseNoteFragment[]>(
+      "fragment.list",
+      {},
+      "service fragment.list",
+      () => this.runJsonCommand<ReleaseNoteFragment[]>(["fragment", "list"]),
+    );
+  }
+
+  /** Write a release-note fragment in the repository's fragment folder, as the CLI does. */
+  async newFragment(request: NewFragmentRequest): Promise<ReleaseNoteFragment> {
+    const args = ["fragment", "new", request.text];
+    if (request.section) args.push("--section", request.section);
+    if (request.pr !== undefined) args.push("--pr", String(request.pr));
+    if (request.commit) args.push("--commit", request.commit);
+    if (request.breaking) args.push("--breaking");
+    if (request.append) args.push("--append");
+    if (request.name) args.push("--name", request.name);
+    const params: Record<string, unknown> = { text: request.text };
+    for (const key of ["section", "pr", "commit", "breaking", "append", "name"] as const) {
+      if (request[key] !== undefined && request[key] !== "" && request[key] !== false) {
+        params[key] = request[key];
+      }
+    }
+    return this.runServiceJson<ReleaseNoteFragment>(
+      "fragment.new",
+      params,
+      "service fragment.new",
+      () => this.runJsonCommand<ReleaseNoteFragment>(args),
     );
   }
 

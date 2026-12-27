@@ -1702,3 +1702,75 @@ test("explains an item's SemVer impact on hover with its bump reason", () => {
   // Older runtimes send no reason: the chip has no tooltip.
   assert.match(render(draftItem({ id: "ci_1", title: "Rename display name", semver: "major" })), /<span>major change<\/span>/);
 });
+
+test("release-note fragments are marked in the draft, with open, delete and add actions", () => {
+  const standalone = draftItem({
+    id: "fr_0123456789ab",
+    title: "Handle empty exports",
+    summary: "Handle empty exports.",
+    pr_number: null,
+    commit_shas: [],
+    status: "ready",
+    commit_signals: ["fragment:changelog.d/empty-exports.md"],
+    fragments: ["changelog.d/empty-exports.md"],
+  });
+  const shaped = draftItem({ id: "ci_1", title: "Add CSV export", pr_number: 12, fragments: ["changelog.d/12.added.md"] });
+  const plain = draftItem({ id: "ci_2", title: "Tidy code" });
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    document: {
+      version: "Unreleased",
+      base_ref: "v1.0.0",
+      head_ref: "HEAD",
+      item_count: 3,
+      rendered: {},
+      sections: [{ kind: "added", title: "Added", items: [standalone, shaped, plain] }],
+      fragments: ["changelog.d/12.added.md", "changelog.d/empty-exports.md"],
+    },
+  });
+  const card = (id) => html.slice(html.indexOf(`data-item-id="${id}"`), html.indexOf("</article>", html.indexOf(`data-item-id="${id}"`)));
+
+  assert.match(card("fr_0123456789ab"), /<span class="badge fragment" title="A release-note fragment written by a person: changelog\.d\/empty-exports\.md">Fragment<\/span>/);
+  assert.match(card("fr_0123456789ab"), /From the fragment changelog\.d\/empty-exports\.md/);
+  assert.match(card("fr_0123456789ab"), /<button data-action="openFile" data-path="changelog\.d\/empty-exports\.md"[^>]*>Open the fragment empty-exports\.md<\/button>/);
+  assert.match(card("fr_0123456789ab"), /data-action="removeFragment" data-path="changelog\.d\/empty-exports\.md"/);
+  // A fragment's own entry names no change, so another fragment can't describe it.
+  assert.doesNotMatch(card("fr_0123456789ab"), /data-action="addFragmentFor"/);
+
+  assert.match(card("ci_1"), /<span class="badge fragment" title="Its line comes from a release-note fragment: changelog\.d\/12\.added\.md">From a fragment<\/span>/);
+  assert.match(card("ci_1"), /From: Add CSV export/);
+  assert.match(card("ci_1"), /data-action="addFragmentFor" data-item="ci_1">Write a release-note fragment for this change</);
+
+  assert.doesNotMatch(card("ci_2"), /badge fragment|removeFragment/);
+  assert.match(card("ci_2"), /data-action="addFragmentFor" data-item="ci_2"/);
+
+  assert.match(html, /<button data-action="addFragment">Add a release-note fragment<\/button>/);
+  assert.match(html, /<p class="write-note">Writing to CHANGELOG\.md uses 2 release-note fragments; Verlato then deletes, archives or keeps them/);
+  assert.match(html, /addFragment: 'addFragment'/);
+  assert.match(html, /addFragmentFor: 'addFragment'/);
+  assert.match(html, /type: 'removeFragment', path: button\.dataset\.path/);
+});
+
+test("a draft without fragments has no fragment note in the write bar", () => {
+  const html = buildReleaseControlHtml({
+    modelSettings,
+    range,
+    busy: false,
+    document: {
+      version: "Unreleased", base_ref: "v1.0.0", head_ref: "HEAD", item_count: 1, rendered: {},
+      sections: [{ kind: "changed", title: "Changed", items: [draftItem({ id: "ci_1", title: "t" })] }],
+    },
+  });
+  assert.doesNotMatch(html, /class="write-note"/);
+});
+
+test("the Add a Release-Note Fragment command is contributed to the palette, view and walkthrough", () => {
+  const command = manifest.contributes.commands.find((entry) => entry.command === "verlato.addFragment");
+  assert.equal(command.title, "Add a Release-Note Fragment...");
+  assert.ok(manifest.activationEvents.includes("onCommand:verlato.addFragment"));
+  assert.ok(manifest.contributes.menus["view/title"].some((entry) => entry.command === "verlato.addFragment" && entry.when === "view == verlato.control"));
+  const write = manifest.contributes.walkthroughs[0].steps.find((step) => step.id === "verlato.write");
+  assert.match(write.description, /command:verlato\.addFragment/);
+});

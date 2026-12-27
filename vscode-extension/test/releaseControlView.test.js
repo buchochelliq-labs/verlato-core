@@ -1017,3 +1017,94 @@ test("the review summary counts changes that still need review", async () => {
 
   assert.deepEqual(provider.getReviewSummary(), { needsReview: 1, publishable: 2 });
 });
+
+test("adding a release-note fragment writes it through the runtime and drafts again", async () => {
+  const requests = [];
+  let drafts = 0;
+  const client = makeClient({
+    newFragment(request) {
+      requests.push(request);
+      return Promise.resolve({ path: "changelog.d/empty-exports.md", section: "fixed", pr: null, commit: null, breaking: false, mode: "replace", text: request.text });
+    },
+    getDraft() {
+      drafts += 1;
+      return Promise.resolve(draftDocument(1));
+    },
+  });
+  const answers = ["fixed"];
+  const vscodeMock = makeVscodeMock({
+    window: {
+      ...makeVscodeMock().window,
+      showQuickPick(items) {
+        const answer = answers.shift();
+        return Promise.resolve(items.find((item) => item.label === answer || item.description === answer));
+      },
+      showInputBox() {
+        return Promise.resolve("Handle empty exports.");
+      },
+    },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(vscodeMock);
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+
+  await provider.handleMessage({ type: "addFragment" });
+
+  assert.deepEqual(requests, [{ text: "Handle empty exports.", section: "fixed" }]);
+  // No release range is open yet, so there is nothing to draft again.
+  assert.equal(drafts, 0);
+  assert.match(htmlSnapshots.at(-1), /Added the release-note fragment changelog\.d\/empty-exports\.md/);
+});
+
+test("cancelling the fragment questions writes nothing", async () => {
+  let called = false;
+  const client = makeClient({ newFragment() { called = true; return Promise.resolve({}); } });
+  const vscodeMock = makeVscodeMock({
+    window: { ...makeVscodeMock().window, showQuickPick() { return Promise.resolve(undefined); } },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(vscodeMock);
+  const { provider } = makeProvider(ReleaseControlViewProvider, client);
+  await provider.handleMessage({ type: "addFragment" });
+  assert.equal(called, false);
+});
+
+test("deleting a fragment asks first, deletes only inside the workspace, and keeps it on cancel", async () => {
+  const deleted = [];
+  let answer = "Delete";
+  const vscodeMock = makeVscodeMock({
+    workspace: {
+      ...makeVscodeMock().workspace,
+      workspaceFolders: [{ uri: { fsPath: "/repo", path: "/repo" } }],
+      fs: { delete(uri) { deleted.push(uri.path); return Promise.resolve(); } },
+    },
+    window: { ...makeVscodeMock().window, showWarningMessage() { return Promise.resolve(answer); } },
+    Uri: { ...makeVscodeMock().Uri, joinPath(base, ...parts) { return { path: [base.path, ...parts].join("/") }; } },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(vscodeMock);
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, makeClient());
+
+  await provider.handleMessage({ type: "removeFragment", path: "changelog.d/empty-exports.md" });
+  await provider.handleMessage({ type: "removeFragment", path: "../outside.md" });
+  answer = undefined;
+  await provider.handleMessage({ type: "removeFragment", path: "changelog.d/other.md" });
+
+  assert.deepEqual(deleted, ["/repo/changelog.d/empty-exports.md"]);
+  assert.match(htmlSnapshots.at(-1), /Deleted the release-note fragment changelog\.d\/empty-exports\.md/);
+});
+
+test("writing the changelog says what happened to the fragments it used", async () => {
+  const client = makeClient({
+    applyDraft() {
+      return Promise.resolve({
+        target: "changelog", path: "CHANGELOG.md", format: "changelog", action: "updated", bytes_written: 120,
+        fragments: { action: "archived", paths: ["changelog.d/a.md", "changelog.d/b.md"] },
+      });
+    },
+  });
+  const { ReleaseControlViewProvider } = loadControlViewWithVscodeMock(makeVscodeMock());
+  const { provider, htmlSnapshots } = makeProvider(ReleaseControlViewProvider, client);
+
+  await provider.handleMessage({ type: "scan" });
+  await provider.handleMessage({ type: "apply", target: "changelog" });
+
+  assert.match(htmlSnapshots.at(-1), /Wrote Unreleased to CHANGELOG\.md\. Archived the 2 release-note fragments it used\. Check the change in Source Control/);
+});
