@@ -20,6 +20,7 @@ export interface ReleaseNotesController {
   applyTo(target: "changelog" | "github-release"): Promise<void>;
   discardReviewDecisions(): Promise<void>;
   useRef(ref: string, slot: "base" | "head"): void;
+  addFragment(itemId?: string): Promise<void>;
 }
 
 type DraftItemNode = { item: DraftItem };
@@ -90,6 +91,9 @@ export function registerCommands(
     vscode.commands.registerCommand("verlato.applyToChangelog", () => releaseNotes.applyTo("changelog")),
     vscode.commands.registerCommand("verlato.applyToReleaseFile", () => releaseNotes.applyTo("github-release")),
     vscode.commands.registerCommand("verlato.clearWorkingState", () => releaseNotes.discardReviewDecisions()),
+    vscode.commands.registerCommand("verlato.addFragment", (target?: string | DraftItemNode) => {
+      return releaseNotes.addFragment(typeof target === "string" ? target : target?.item?.id);
+    }),
     vscode.commands.registerCommand("verlato.openCommit", async (target?: string | { sha?: string }) => {
       await openCommit(typeof target === "string" ? target : target?.sha);
     }),

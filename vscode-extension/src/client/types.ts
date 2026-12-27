@@ -36,6 +36,8 @@ export interface DraftItem {
   diff_engine?: "intentumdiff" | "git" | string;
   /** Why the item bumps the version as much as it does (`changelog.bump_reasons`). */
   bump_reason?: string;
+  /** The release-note fragments (paths relative to the repository) that shaped this item. */
+  fragments?: string[];
 }
 
 export type SemanticVerdict = "style-only" | "refactor-only" | "additive" | "behavioral" | "unreviewed";
@@ -160,6 +162,8 @@ export interface DraftDocument {
   sections: DraftSection[];
   rendered: Record<string, string>;
   item_count: number;
+  /** Every release-note fragment the draft used; writing a changelog consumes them. */
+  fragments?: string[];
 }
 
 export interface ApplyResult {
@@ -168,6 +172,33 @@ export interface ApplyResult {
   format: string;
   action: string;
   bytes_written: number;
+  /** What happened to the draft's fragments (`changelog.fragments.on_apply`), for a changelog. */
+  fragments?: { action: "deleted" | "archived" | "kept" | string; paths: string[] };
+}
+
+/** A release-note fragment, as `fragment.list` and `fragment.new` return it. */
+export interface ReleaseNoteFragment {
+  /** Relative to the repository root, with `/` separators. */
+  path: string;
+  section: string | null;
+  pr: number | null;
+  commit: string | null;
+  breaking: boolean;
+  mode: "replace" | "append";
+  text: string;
+  /** The entry's position in a file holding several entries (absent for the first). */
+  entry?: number;
+}
+
+/** The parameters of `fragment.new` (`verlato fragment new`). */
+export interface NewFragmentRequest {
+  text: string;
+  section?: string;
+  pr?: number;
+  commit?: string;
+  breaking?: boolean;
+  append?: boolean;
+  name?: string;
 }
 
 export interface ClearWorkingStateResult {

@@ -130,6 +130,10 @@ verlato fragment new --commit 3f2a9c1 --append "Empty boards export a header row
 verlato fragment list
 ```
 
+In VS Code, **Add a Release-Note Fragment...** asks the same questions and writes the file through the
+runtime; the draft labels fragments and can open or delete them (see
+[the VS Code guide](vscode.md#release-note-fragments)).
+
 When `draft apply` writes a `changelog`-format target, the fragments the draft used are
 **deleted** (the default), **archived** to `changelog.d/archive/<version>/`, or **kept**:
 

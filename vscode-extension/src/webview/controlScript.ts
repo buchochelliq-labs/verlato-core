@@ -19,12 +19,13 @@ export function controlScript(): string {
       diagnoseOllama: 'diagnoseOllama', warmupOllama: 'warmupOllama', startMcpServer: 'startMcpServer',
       togglePromptPayloads: 'togglePromptPayloads', toggleReasoningPayloads: 'toggleReasoningPayloads',
       togglePayloadRedaction: 'togglePayloadRedaction', inferAllConventionalCommits: 'inferAllConventionalCommits',
-      regenerateAll: 'regenerateAll', dismissNotice: 'dismissNotice',
+      regenerateAll: 'regenerateAll', dismissNotice: 'dismissNotice', addFragment: 'addFragment',
     };
     // data-action -> message type, for actions on one draft item.
     const ITEM = {
       prompt: 'prompt', suggest: 'suggest', skipSuggestion: 'skipSuggestion', regenerateSuggestion: 'regenerateSuggestion',
       feedbackPositive: 'feedbackPositive', feedbackNegative: 'feedbackNegative', resetSummary: 'resetSummary',
+      addFragmentFor: 'addFragment',
     };
     const STATUS = { ready: 'ready', accept: 'accepted', hide: 'hidden', unhide: 'needs-review', needsReview: 'needs-review' };
 
@@ -194,6 +195,7 @@ export function controlScript(): string {
       else if (action === 'useHead') vscode.postMessage({ type: 'useRef', ref: button.dataset.ref, slot: 'head' });
       else if (action === 'openCommit') vscode.postMessage({ type: 'openCommit', sha: button.dataset.sha });
       else if (action === 'openFile') vscode.postMessage({ type: 'openFile', path: button.dataset.path });
+      else if (action === 'removeFragment') vscode.postMessage({ type: 'removeFragment', path: button.dataset.path });
       else if (action === 'generateConventionalCommit' || action === 'inferConventionalCommit') vscode.postMessage({ type: 'inferConventionalCommit', sha: button.dataset.sha });
       else if (action === 'applySuggestion') vscode.postMessage({ type: 'applySuggestion', itemId, suggestionIndex: Number(button.dataset.index) });
     });

@@ -784,3 +784,43 @@ test("cancelActiveCommands cancels every tracked request", () => {
     ]);
   }
 });
+
+test("new fragment passes its options to the CLI", async () => {
+  const spawnCalls = [];
+  const child = makeChild(810);
+  const client = makeClient((command, args, options) => {
+    spawnCalls.push({ command, args, options });
+    return child;
+  }, { serviceMode: "cli" });
+
+  const pending = client.newFragment({ text: "Export CSV.", section: "added", pr: 12, append: true, breaking: false });
+  await waitForSpawn(spawnCalls);
+  child.stdout.emit("data", JSON.stringify({ path: "changelog.d/pr-12.md", section: "added", pr: 12, commit: null, breaking: false, mode: "append", text: "Export CSV." }));
+  child.emit("close", 0);
+  const fragment = await pending;
+
+  assert.deepEqual(spawnCalls[0].args, ["fragment", "new", "Export CSV.", "--section", "added", "--pr", "12", "--append"]);
+  assert.equal(fragment.path, "changelog.d/pr-12.md");
+});
+
+test("fragment list and new use the stdio service", async () => {
+  const writes = [];
+  let serviceChild;
+  serviceChild = makeChild(811, (data) => {
+    writes.push(data);
+    const request = JSON.parse(data);
+    const result = request.method === "health"
+      ? { status: "ok", version: "0.1.0" }
+      : request.method === "fragment.list" ? [] : { path: "changelog.d/x.md", mode: "replace", text: "X." };
+    serviceChild.stdout.emit("data", `${JSON.stringify({ id: request.id, ok: true, result })}\n`);
+  });
+  const client = makeClient(() => serviceChild, { serviceMode: "auto" });
+
+  assert.deepEqual(await client.listFragments(), []);
+  await client.newFragment({ text: "X.", commit: "abc1234", section: "" });
+
+  const calls = writes.map((data) => JSON.parse(data)).filter((request) => request.method !== "health");
+  assert.equal(calls[0].method, "fragment.list");
+  assert.equal(calls[1].method, "fragment.new");
+  assert.deepEqual(calls[1].params, { text: "X.", commit: "abc1234" });
+});

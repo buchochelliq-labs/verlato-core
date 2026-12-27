@@ -63,6 +63,10 @@ for more before-and-after examples.
   CLIs, LiteLLM, or a plugin) for better wording in the tone you choose, and use the suggestion
   you like. Models see the semantic diff, never raw patches, unless you allow it.
 - **Write:** add the release to `CHANGELOG.md` or a release file in one click.
+- **Release-note fragments:** **Add a Release-Note Fragment...** writes a note in your own words
+  to `changelog.d/`, for a new entry or a change in the draft. Fragments are labelled in the
+  draft, open or delete from a change's menu, and are used and cleaned up when you write the
+  changelog, as the CLI does.
 - **Conventional Commits:** suggest a Conventional Commit message for any commit from its diff.
 - **Releases, Repository and Activity Log views:** the notes as they will be written, the tags,
   branches and commits a range can start from, and every command and model call.

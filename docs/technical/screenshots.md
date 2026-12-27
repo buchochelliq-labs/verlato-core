@@ -40,7 +40,7 @@ scripts/screenshots/capture.sh
    GitHub and the extension stores, and are built from stills with fixed durations. The
    workflow recording is copied to `vscode-extension/media/workflow.gif`.
 
-The demo repositories live under `/srv/demo` (override with `DEMO_DIR`): `taskboard` (reviewed), `recording/taskboard`, `compare/taskboard` and `changelog/taskboard`, and the parser
+The demo repositories live under `/srv/demo` (override with `DEMO_DIR`): `taskboard` (reviewed), `recording/taskboard`, `compare/taskboard`, `changelog/taskboard` and `fragments/taskboard`, and the parser
 bundle is linked at `/opt/verlato/wasm`, so no machine-specific path appears in an image. The
 model provider is the deterministic `mock`, so the captures need no model and are
 reproducible. Look at every image before committing it.
@@ -52,6 +52,7 @@ reproducible. Look at every image before committing it.
 | `vscode-control-light.png` | the same with `verlato.appearance` set to `editor`, in a light theme |
 | `vscode-suggestions.png` | one change with a suggested wording |
 | `vscode-semantic-review.png` | one change with *What changed* and *Commits* expanded |
+| `vscode-fragments.png` | a change rewritten by a release-note fragment (**From a fragment**) and a fragment's own entry (**Fragment**) with its menu open, and the write bar's fragment note; `vscode_views.js --fragments-repo` writes the two fragments through the extension's client (`fragment.new`) in a fourth copy, `fragments/taskboard` |
 | `vscode-releases.png` | the Releases view |
 | `vscode-activity.png` | the Activity Log view with a suggestion run expanded |
 | `vscode-preview.png` | the preview panel |

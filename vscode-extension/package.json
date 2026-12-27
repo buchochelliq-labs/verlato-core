@@ -32,6 +32,7 @@
     "onCommand:verlato.openCommit",
     "onCommand:verlato.applyToChangelog",
     "onCommand:verlato.applyToReleaseFile",
+    "onCommand:verlato.addFragment",
     "onCommand:verlato.markItemReady",
     "onCommand:verlato.markItemNeedsReview",
     "onCommand:verlato.hideItem",
@@ -136,6 +137,12 @@
         "title": "Write Notes to Release File",
         "category": "Verlato",
         "icon": "$(save-as)"
+      },
+      {
+        "command": "verlato.addFragment",
+        "title": "Add a Release-Note Fragment...",
+        "category": "Verlato",
+        "icon": "$(note)"
       },
       {
         "command": "verlato.refreshRepository",
@@ -657,7 +664,7 @@
           {
             "id": "verlato.write",
             "title": "Write them to your changelog",
-            "description": "One click adds the release to CHANGELOG.md. It is an ordinary file change: check the diff and commit it as usual.\n[Write Notes to CHANGELOG](command:verlato.applyToChangelog)",
+            "description": "One click adds the release to CHANGELOG.md. It is an ordinary file change: check the diff and commit it as usual. Want a line in your own words, committed with the change? Add a release-note fragment; writing the changelog uses it and then cleans it up.\n[Write Notes to CHANGELOG](command:verlato.applyToChangelog)\n[Add a Release-Note Fragment](command:verlato.addFragment)",
             "media": {
               "markdown": "media/walkthrough/write.md"
             },
@@ -705,6 +712,11 @@
           "command": "verlato.applyToReleaseFile",
           "when": "view == verlato.control",
           "group": "1_write@2"
+        },
+        {
+          "command": "verlato.addFragment",
+          "when": "view == verlato.control",
+          "group": "1_write@3"
         },
         {
           "command": "verlato.changeModel",
