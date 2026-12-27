@@ -14,6 +14,7 @@ use crate::drafts::{self, today, ApplyResult, DraftDocument};
 use crate::engine::Engine;
 use crate::git::{map_commits_to_prs, Git, PrAdapter};
 use crate::grouper;
+use crate::history::{History, SuppliedHistory};
 use crate::models::{ChangeGroup, ChangeItem};
 use crate::providers::{build_provider, ProviderConfig};
 use crate::semantic::resolve_diff_engine;
@@ -37,6 +38,8 @@ pub fn trace_progress(stage: &str, label: &str, extra: Value) {
 pub struct Context {
     pub cwd: PathBuf,
     pub config: Config,
+    /// A history the caller supplied (`--revisions`, issue #27); `None` reads git.
+    pub history: Option<std::sync::Arc<SuppliedHistory>>,
 }
 
 /// Model options of a scan (`--model-provider`, `--privacy`, `--allow-remote-patches`).
@@ -54,7 +57,14 @@ impl Context {
         Ok(Context {
             cwd: cwd.to_path_buf(),
             config: config::load(cwd)?,
+            history: None,
         })
+    }
+
+    /// Read ranges from `history` instead of git.
+    pub fn with_history(mut self, history: Option<SuppliedHistory>) -> Self {
+        self.history = history.map(std::sync::Arc::new);
+        self
     }
 
     pub fn store(&self) -> StateStore {
@@ -68,6 +78,14 @@ impl Context {
 
     fn git(&self) -> Git {
         Git::new(&self.cwd)
+    }
+
+    /// Where ranges are read from: the supplied history, or git.
+    pub fn history(&self) -> History {
+        match &self.history {
+            Some(history) => History::Supplied(history.clone()),
+            None => History::Git(self.git()),
+        }
     }
 
     pub fn diff_engine(&self) -> &'static str {
@@ -84,7 +102,13 @@ impl Context {
             self.config.semantic_parallelism,
             self.engine_options(),
         )
-        .map(|engine| Some(engine.with_rules(self.config.semver_rules())))
+        .map(|engine| {
+            let engine = engine.with_rules(self.config.semver_rules());
+            Some(match &self.history {
+                Some(_) => engine.with_history(self.history()),
+                None => engine,
+            })
+        })
     }
 
     pub fn engine_options(&self) -> crate::engine::EngineOptions {
@@ -233,7 +257,8 @@ impl Context {
         );
         // A base tag on a squash-merged release is not on head's first-parent history; start
         // from the commit with its tree instead (see `Git::resolve_base`).
-        let resolved = self.git().resolve_base(base, head)?;
+        let history = self.history();
+        let resolved = history.resolve_base(base, head)?;
         if let Some(note) = &resolved.note {
             eprintln!("verlato: {note}");
             trace_progress(
@@ -242,7 +267,7 @@ impl Context {
                 json!({"detail": note}),
             );
         }
-        let mut commits = self.git().collect_commits(&resolved.base, head)?;
+        let mut commits = history.collect_commits(&resolved.base, head)?;
         if let Some(engine) = self.semantic_engine()? {
             let progress = |current: usize, total: usize, sha: &str| {
                 trace_progress(
@@ -254,8 +279,8 @@ impl Context {
             engine.annotate(&mut commits, &progress);
         }
         // What the repository's public surface is, and which manifest edits are mechanics.
-        let profile = crate::manifest::Profile::detect(&self.git(), head, &self.config.raw);
-        crate::manifest::apply(&self.git(), profile, &mut commits);
+        let profile = crate::manifest::Profile::detect(&history, head, &self.config.raw);
+        crate::manifest::apply(&history, profile, &mut commits);
         self.infer_commit_intents(&mut commits, request);
         let count = commits.len();
         trace_progress(
@@ -265,14 +290,14 @@ impl Context {
         );
         let adapter = self.pr_adapter()?;
         let mut prs = map_commits_to_prs(&adapter, &commits)?;
-        if matches!(adapter, PrAdapter::StandardGit) {
+        if let (PrAdapter::StandardGit, Some(git)) = (&adapter, history.git()) {
             // Merge-commit PRs: a real title instead of "Merge pull request #N from ...".
             let lookup = if prs.is_empty() {
                 None
             } else {
-                crate::pulls::Lookup::from_environment(&self.git(), &self.github_lookup_mode())
+                crate::pulls::Lookup::from_environment(git, &self.github_lookup_mode())
             };
-            crate::pulls::name_pull_requests(&self.git(), &commits, &mut prs, lookup.as_ref());
+            crate::pulls::name_pull_requests(git, &commits, &mut prs, lookup.as_ref());
         }
         trace_progress(
             "grouping_changesets",
@@ -923,7 +948,7 @@ impl Context {
             (false, false, false) => bail!(
                 "Provide --base or one marker mode: --from-latest-tag / --from-latest-published / --from-root"
             ),
-            (true, false, false) => match self.git().latest_tag(head) {
+            (true, false, false) => match self.history().latest_tag(head) {
                 Some(tag) => Ok((tag, head.into())),
                 None if or_root => Ok((root.into(), head.into())),
                 None => bail!(
@@ -1092,7 +1117,7 @@ impl Context {
         sha: &str,
         request: &ConventionalDraftRequest,
     ) -> Result<Value> {
-        let commits = self.git().collect_commits(base, head)?;
+        let commits = self.history().collect_commits(base, head)?;
         let Some(commit) = commits.into_iter().find(|c| sha_matches(&c.sha, sha)) else {
             return Err(ServiceError {
                 code: "KeyError",
@@ -1128,7 +1153,7 @@ impl Context {
         shas: Option<&[String]>,
         request: &ConventionalDraftRequest,
     ) -> Result<Value> {
-        let commits = self.git().collect_commits(base, head)?;
+        let commits = self.history().collect_commits(base, head)?;
         let mut errors: Vec<Value> = Vec::new();
         let mut selected = Vec::new();
         match shas.filter(|s| !s.is_empty()) {

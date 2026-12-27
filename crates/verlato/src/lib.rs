@@ -28,6 +28,7 @@ pub mod fragments;
 pub mod git;
 pub mod grouper;
 pub mod handoff;
+pub mod history;
 pub mod intents;
 pub mod maintenance;
 pub mod manifest;

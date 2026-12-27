@@ -2526,6 +2526,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "diffy",
  "globset",
  "hex",
  "indexmap",
