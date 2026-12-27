@@ -38,8 +38,11 @@ compare="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/compare")
 changelog="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/changelog")"
 cp "$root/scripts/screenshots/changelog-sections.json" "$changelog/verlato.json"
 
+# A copy for the VS Code fragments capture, which adds release-note fragments to it.
+fragments="$("$root/scripts/screenshots/make_demo_repo.sh" "$demo_parent/fragments")"
+
 out="$root/docs/assets/screenshots"
-node "$root/scripts/screenshots/vscode_views.js" --repo "$repo" --out "$out"
+node "$root/scripts/screenshots/vscode_views.js" --repo "$repo" --fragments-repo "$fragments" --out "$out"
 node "$root/scripts/screenshots/cli.js" --repo "$repo" --fresh-repo "$compare" --changelog-repo "$changelog" --out "$out"
 cp "$out/vscode-semantic-review.png" "$root/vscode-extension/media/semantic-review.png"
 # The recordings start from a repository nobody has reviewed yet.

@@ -39,6 +39,14 @@
 - Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs
   rab's `release.py tag` on `main`, a dry run by default, and pushes the tags with a GitHub App's token so the
   release workflow starts. Starting from a machine with `release.py tag` still works.
+- VS Code: release-note fragments in the extension. **Add a Release-Note Fragment...** (command palette,
+  the Release Notes view's title menu and its **More** menu, or a change's menu) asks what the fragment is
+  for (a new entry, or a change in the draft, replacing or adding to its line), which section, and the
+  text, and writes it through the runtime (`fragment.new`) in `changelog.fragments.directory`. In the
+  draft, a fragment's own entry is labelled **Fragment** and a change it rewrote **From a fragment**; each
+  can be opened or deleted from the change's menu. The write bar says how many fragments a changelog
+  write will use, and after writing the view says whether they were deleted, archived or kept
+  (`changelog.fragments.on_apply`), as with `verlato draft apply`.
 
 ## 0.2.0-beta.3 (2026-12-23)
 

@@ -34,11 +34,12 @@ const { PreviewPanel } = require(path.join(dist, "webview", "previewPanel.js"));
 const { ReleaseSourcesProvider } = require(path.join(dist, "tree", "releaseSourcesProvider.js"));
 
 function args() {
-  const out = { repo: null, out: path.join(ROOT, "docs", "assets", "screenshots") };
+  const out = { repo: null, fragmentsRepo: null, out: path.join(ROOT, "docs", "assets", "screenshots") };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--repo") out.repo = path.resolve(argv[++i]);
     else if (argv[i] === "--out") out.out = path.resolve(argv[++i]);
+    else if (argv[i] === "--fragments-repo") out.fragmentsRepo = path.resolve(argv[++i]);
   }
   if (!out.repo) throw new Error("--repo DIR is required");
   return out;
@@ -117,6 +118,18 @@ async function main() {
   requests = client.getCommandRequests();
   client.dispose();
 
+  // Release-note fragments, written the way the extension's Add a Release-Note Fragment command
+  // writes them (`fragment.new` through the client), in a separate copy of the demo repository.
+  let fragmentsDocument;
+  if (options.fragmentsRepo) {
+    const fragmentsFolder = { uri: { fsPath: options.fragmentsRepo }, name: path.basename(options.fragmentsRepo), index: 0 };
+    const fragmentsClient = new VerlatoClient(fragmentsFolder, extensionDir, output);
+    await fragmentsClient.newFragment({ text: "Empty boards export a header row instead of an empty file.", section: "fixed" });
+    await fragmentsClient.newFragment({ text: "Export a board as CSV with export_csv(board), including each task's tags.", pr: 12 });
+    fragmentsDocument = await fragmentsClient.getDraft(range);
+    fragmentsClient.dispose();
+  }
+
   const vendor = path.join(ROOT, "vscode-extension", "media", "vendor", "vscode-elements.bundled.js");
   const assets = { webviewElementsScriptUri: `file://${vendor}` };
   const controlHtml = markup.buildReleaseControlHtml({ document, overview, modelSettings, range, busy: false, requests }, assets);
@@ -136,6 +149,12 @@ async function main() {
     "vscode-releases": themed(markup.buildReleaseReleasesHtml({ document, overview, suggestions })),
     "vscode-activity": themed(markup.buildReleaseActivityHtml({ requests })),
   };
+
+  if (fragmentsDocument) {
+    pages["vscode-fragments"] = themed(markup.buildReleaseControlHtml({
+      document: fragmentsDocument, overview, modelSettings, range, busy: false, requests: [],
+    }, assets));
+  }
 
   const previewPanel = new PreviewPanel();
   previewPanel.show(document);
@@ -177,6 +196,26 @@ async function main() {
       },
       element: 'article.item[data-screenshot="semantic"]',
     },
+    // A fragment's own entry with its menu open, and the change a fragment rewrote.
+    {
+      name: "vscode-fragments",
+      width: 420,
+      height: 780,
+      optional: true,
+      prepare: () => {
+        const items = [...document.querySelectorAll("article.item")];
+        const own = items.find((item) => item.dataset.itemId.startsWith("fr_"));
+        const shaped = items.find((item) => !item.dataset.itemId.startsWith("fr_") && item.querySelector(".badge.fragment"));
+        const keep = new Set([own, shaped]);
+        items.forEach((item) => { if (!keep.has(item)) item.remove(); });
+        document.querySelectorAll("section.group").forEach((section) => {
+          const count = section.querySelectorAll("article.item").length;
+          if (!count) section.remove();
+          else section.querySelector(".count").textContent = String(count);
+        });
+        own.querySelector("details.menu").open = true;
+      },
+    },
     { name: "vscode-releases", width: 420, height: 620 },
     {
       name: "vscode-activity",
@@ -193,6 +232,7 @@ async function main() {
   ];
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "verlato-shots-"));
   for (const shot of shots) {
+    if (shot.optional && !pages[shot.page || shot.name]) continue;
     const file = path.join(staging, `${shot.name}.html`);
     fs.writeFileSync(file, pages[shot.page || shot.name]);
     const page = await browser.newPage({ viewport: { width: shot.width, height: shot.height }, deviceScaleFactor: 2 });

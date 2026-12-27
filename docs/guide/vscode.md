@@ -70,8 +70,8 @@ shows:
 - **Review progress:** one segment per change, coloured by status; click a segment to jump to
   that change. Below it, how many are ready to publish, need review, or are left out.
 - **Filters:** *All*, *Needs review*, *Ready*, *Left out*. The **...** menu beside them asks
-  the model to reword every change or to suggest a commit message for every commit, and opens
-  the preview panel.
+  the model to reword every change or to suggest a commit message for every commit, adds a
+  release-note fragment, and opens the preview panel.
 - **Changes**, grouped by section. Each shows its status, the line as it will be written, the
   commit or pull request it came from, and any warning (a possible breaking change, a
   protected configuration file, a commit message that contradicts the code, files that could
@@ -83,7 +83,7 @@ shows:
     | **Edit** | rewrite the line in place; Ctrl+Enter saves, Esc cancels |
     | **Reword** | ask the model for wording; the suggestion appears on the change with **Use this**, **Try again** and **Dismiss** |
     | the eye icon | leave the change out of the notes (**Put back** undoes it) |
-    | **...** | mark as needs review or ready, go back to the generated wording, show what a model would be sent |
+    | **...** | mark as needs review or ready, go back to the generated wording, write a release-note fragment for the change, open or delete its fragment, show what a model would be sent |
 
     **What changed** opens the IntentumDiff details, and **Commits** lists the commits (click a
     hash to open the commit; its **...** menu suggests a Conventional Commit message from the
@@ -95,7 +95,8 @@ shows:
     sentence.*
 
 - **Write bar** (pinned to the bottom): **CHANGELOG.md** and **Release file** write the notes.
-  It says when changes still need review.
+  It says when changes still need review, and how many release-note fragments a changelog write
+  will use (see [Release-note fragments](#release-note-fragments)).
 - **Wording and model:** the model, the tone of suggestions and the privacy mode. *Troubleshooting
   and advanced* has the Ollama checks ([`doctor ollama`](troubleshooting.md#doctor-ollama)),
   the suggestion cache, prompt logging, the MCP server and **Discard review decisions**.
@@ -116,6 +117,37 @@ To follow your colour theme instead, including light and high-contrast themes, s
 `verlato.appearance` to `editor`:
 
 ![The Release Notes view following a light theme](../assets/screenshots/vscode-control-light.png){ width="420" }
+
+### Release-note fragments
+
+A [fragment](changelog.md#fragments) is a release note written by hand and committed with the
+change, in `changelog.d/` (`changelog.fragments.directory`). The extension writes, shows and
+consumes them the way the CLI does.
+
+- **Add one:** **Add a Release-Note Fragment...** is in the Command Palette, the view's title
+  **...** menu and the **...** menu beside the filters; a change's own **...** menu has **Write a
+  release-note fragment for this change**. It asks:
+    1. what the fragment is for: a new entry of its own, or a change in the draft (only from the
+       palette or menus; a change's menu already knows);
+    2. for a change, whether your text **replaces its line** or is **added to its line**;
+    3. the section (*Added*, *Fixed*, *Breaking Changes*, ..., with your `changelog.sections`
+       titles), or **Keep its section** for a change;
+    4. the text, starting from the change's current line when you replace it.
+
+    The runtime writes the file (`fragment.new`, the same as `verlato fragment new`), the view
+    drafts again, and the notification's **Open File** opens it. Commit it with your change.
+- **In the draft:** a fragment's own entry is labelled **Fragment** and shows the file it came
+  from; a change whose line a fragment rewrote is labelled **From a fragment**. Hover over the
+  label for the file. The change's **...** menu opens the fragment file (edit it there; **Reload
+  Draft** shows the edit) or deletes it, after asking; a deleted fragment goes to the trash, and
+  the change goes back to its generated line. Approve, Edit and the other buttons work as on any
+  change.
+- **On write:** the write bar says how many fragments the draft uses. **CHANGELOG.md** writes
+  them into the release and then deletes, archives or keeps them as `changelog.fragments.on_apply`
+  says, exactly as `verlato draft apply` does, and the view says which. The **Release file**
+  leaves fragments alone.
+
+![A fragment and a change shaped by one in the Release Notes view](../assets/screenshots/vscode-fragments.png){ width="420" }
 
 ### Releases
 
@@ -181,6 +213,7 @@ change when run from the palette.
 | Draft Release Notes for a Range... | pick where to start and the version name, then draft |
 | Preview Release Notes | open the preview panel (drafting first if needed) |
 | Write Notes to CHANGELOG / Write Notes to Release File | write the draft to the `changelog` / `github-release` target |
+| Add a Release-Note Fragment... | write a fragment in `changelog.d/` for a new entry or a change in the draft (`fragment.new`) |
 | Refresh | reload tags, branches and commits, and the draft |
 | Reload Draft | read the draft again for the current range |
 | Open Release Notes / Show Activity Log | show that view |
