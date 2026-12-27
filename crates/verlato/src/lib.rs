@@ -37,6 +37,7 @@ pub mod pipeline;
 pub mod prose;
 pub mod providers;
 pub mod pulls;
+pub mod rules;
 pub mod semantic;
 pub mod service;
 pub mod store;

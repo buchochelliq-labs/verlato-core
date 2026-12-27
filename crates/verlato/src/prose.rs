@@ -44,6 +44,8 @@ impl SummaryStyle {
 pub const MAX_PROSE_CHARS: usize = 240;
 /// At most this many symbols are named per fact ("renamed `a` to `b`, `c` to `d` and 2 more").
 const MAX_SYMBOLS: usize = 3;
+/// The most semver-rule findings a note names (issue #25).
+const MAX_MODEL_PHRASES: usize = 6;
 
 /// Titles that say nothing about the change, so the sentence comes from the evidence instead.
 const VAGUE_TITLES: &[&str] = &[
@@ -267,7 +269,9 @@ pub fn release_note(input: &ProseInput<'_>) -> String {
             sentences.push(sentence(&clause));
         }
     }
-    if breaking && !facts.marks_break() {
+    // A major bump the semver rules decided is explained by the reason the rendered notes add
+    // after the note ("Major bump: `users.email` type narrowed.").
+    if breaking && !facts.marks_break() && !facts.rule_major {
         let first = sentences.remove(0);
         sentences.insert(0, before_period(&first, " (breaking change)"));
     } else if !breaking && facts.possible_break && !facts.marks_break() {
@@ -481,6 +485,11 @@ fn bound(text: &str) -> String {
 /// The facts from the semantic evidence worth a release note.
 #[derive(Default)]
 struct Facts {
+    /// Semver-rule findings, as note phrases: "changed the type of `users.email` from
+    /// `varchar(512)` to `varchar(255)`" (issues #24, #25).
+    model: Vec<String>,
+    /// The semver rules made the item major: the rendered notes give the reason.
+    rule_major: bool,
     renamed: Vec<String>,
     removed: Vec<String>,
     signature: Vec<String>,
@@ -519,6 +528,8 @@ impl Facts {
                 // Locals, private and non-exported symbols, headings and data keys are not
                 // release-note facts.
                 .filter(|entry| !semantic.non_api_symbols.contains(entry))
+                // A file with semver-rule findings is described by them.
+                .filter(|entry| !semantic.ruled(entry))
                 .filter_map(|entry| {
                     let (symbol, path) = entry.split_once(" in ").unwrap_or((entry.as_str(), ""));
                     let bare = symbol.rsplit('.').next().unwrap_or("").trim();
@@ -557,7 +568,23 @@ impl Facts {
             Vec::new()
         };
         let quote = |list: Vec<String>| list.into_iter().map(|n| format!("`{n}`")).collect();
+        let mut findings: Vec<&crate::semantic::ModelChange> =
+            semantic.model_changes.iter().collect();
+        findings.sort_by_key(|c| crate::rules::note_order(c));
+        let mut model: Vec<String> = findings
+            .iter()
+            .take(MAX_MODEL_PHRASES)
+            .map(|c| crate::rules::change_phrase(c))
+            .collect();
+        if findings.len() > MAX_MODEL_PHRASES {
+            let more = findings.len() - MAX_MODEL_PHRASES;
+            if let Some(last) = model.last_mut() {
+                last.push_str(&format!(" and {more} more"));
+            }
+        }
         Self {
+            model,
+            rule_major: semantic.rule_bump.as_deref() == Some("major"),
             possible_break: !semantic.api_break_candidates().is_empty(),
             breaking: false,
             renamed,
@@ -576,7 +603,8 @@ impl Facts {
     }
 
     fn has_symbols(&self) -> bool {
-        !(self.renamed.is_empty()
+        !(self.model.is_empty()
+            && self.renamed.is_empty()
             && self.removed.is_empty()
             && self.signature.is_empty()
             && self.extended.is_empty()
@@ -590,6 +618,7 @@ impl Facts {
         let part = |verb: &str, list: &[String]| {
             (!list.is_empty()).then(|| format!("{verb} {}", enumerate(list)))
         };
+        let model = self.model.clone();
         let mut parts: Vec<String> = [
             part("renamed", &self.renamed),
             part("removed", &self.removed),
@@ -615,6 +644,8 @@ impl Facts {
             .into_iter()
             .flatten(),
         );
+        // The semver-rule findings come first: they decided the release level.
+        let parts: Vec<String> = model.into_iter().chain(parts).collect();
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
@@ -669,6 +700,8 @@ mod tests {
             summary: String::new(),
             extended_signatures: Vec::new(),
             non_api_symbols: Vec::new(),
+            model_changes: Vec::new(),
+            rule_bump: None,
         }
     }
 
@@ -1014,5 +1047,54 @@ mod tests {
         );
         assert_eq!(SummaryStyle::parse("other"), None);
         assert_eq!(SummaryStyle::default().as_str(), "prose");
+    }
+
+    /// Issues #24/#25: a file's semver-rule findings describe it, the type change included,
+    /// and a rule-decided break is explained by the bump reason, not hedged.
+    #[test]
+    fn semver_rule_findings_are_written_with_their_changes() {
+        let change =
+            |symbol: &str, change: &str, rule: &str, bump: &str| crate::semantic::ModelChange {
+                symbol: symbol.into(),
+                change: change.into(),
+                file: "model/app.mfl".into(),
+                old_symbol: None,
+                before: None,
+                after: None,
+                rule: rule.into(),
+                bump: bump.into(),
+            };
+        let mut semantic = evidence("behavioral");
+        semantic.renamed_symbols =
+            vec!["users.display_name -> users.full_name in model/app.mfl".into()];
+        semantic.added_symbols = vec!["users.nickname in model/app.mfl".into()];
+        let mut renamed = change("users.full_name", "renamed", "renamed", "major");
+        renamed.old_symbol = Some("users.display_name".into());
+        let mut narrowed = change("users.email", "type_changed", "type_narrowed", "major");
+        narrowed.before = Some("varchar(512)".into());
+        narrowed.after = Some("varchar(255)".into());
+        semantic.model_changes = vec![
+            renamed,
+            narrowed,
+            change("users.nickname", "added", "added_optional", "minor"),
+        ];
+        semantic.rule_bump = Some("major".into());
+        let expected = "Renamed `users.display_name` to `users.full_name`; changed the type of \
+                        `users.email` from `varchar(512)` to `varchar(255)`; added `users.nickname`.";
+        assert_eq!(note("wip", "breaking", Some(&semantic)), expected);
+        assert!(semantic.api_break_candidates().is_empty());
+        // A titled change keeps its title and adds the findings.
+        assert_eq!(
+            note("Reshape the user model", "breaking", Some(&semantic)),
+            format!("Reshape the user model. {expected}")
+        );
+        // Code in the same change keeps the code rules.
+        semantic.removed_symbols = vec!["legacy_export in api/export.py".into()];
+        assert_eq!(
+            note("wip", "breaking", Some(&semantic)),
+            "Renamed `users.display_name` to `users.full_name`; changed the type of `users.email` \
+             from `varchar(512)` to `varchar(255)`; added `users.nickname`; removed \
+             `legacy_export` (breaking change)."
+        );
     }
 }

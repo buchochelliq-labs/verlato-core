@@ -1,6 +1,8 @@
 //! Why an item bumps the version as much as it does (`bump_reason`, issue #25): the change
-//! kind and what decided it (a Conventional Commit type, a label, the semantic review), and
-//! the findings that can break callers: removed, renamed and re-signatured public symbols.
+//! kind and what decided it (a Conventional Commit type, a label, the semantic review, the
+//! semver rules), and the findings behind it: the semver-rule findings that set the level
+//! (issue #24), and the removed, renamed and re-signatured public symbols that can break
+//! callers.
 //!
 //! The reason is derived from the item as it stands, so it follows a reviewer's edits.
 
@@ -51,6 +53,7 @@ fn decided_by(signals: &[String], kind: &str) -> Option<String> {
             .iter()
             .find_map(|s| s.strip_prefix(prefix).map(str::to_owned))
     };
+    let rules = signals.iter().any(|s| s.starts_with("semantic:rule:"));
     if kind == "breaking" {
         if signals.iter().any(|s| s == "label:breaking") {
             return Some("labelled `breaking`".into());
@@ -58,9 +61,14 @@ fn decided_by(signals: &[String], kind: &str) -> Option<String> {
         if signals.iter().any(|s| s == "inferred-breaking") {
             return Some("inferred from the commit".into());
         }
-        return find("conventional:")
-            .map(|_| "marked by its commit or PR".into())
-            .or_else(|| Some("marked by its commit, PR or a reviewer".into()));
+        if let Some(by) = find("conventional:").map(|_| "marked by its commit or PR".into()) {
+            return Some(by);
+        }
+        return Some(if rules {
+            "semver rules".into()
+        } else {
+            "marked by its commit, PR or a reviewer".into()
+        });
     }
     if signals.iter().any(|s| s == "release-mechanics") {
         return Some("release mechanics".into());
@@ -73,6 +81,9 @@ fn decided_by(signals: &[String], kind: &str) -> Option<String> {
     }
     if let Some(label) = find("label:") {
         return Some(format!("labelled `{label}`"));
+    }
+    if rules {
+        return Some("semver rules".into());
     }
     if signals.iter().any(|s| s == "semantic-classified") {
         return Some("IntentumDiff review".into());
@@ -112,6 +123,16 @@ fn break_findings(semantic: &SemanticEvidence) -> Vec<String> {
         .collect()
 }
 
+/// "`users.email` type narrowed", for the semver-rule findings that set `semver`.
+fn rule_findings(semantic: &SemanticEvidence, semver: &str) -> Vec<String> {
+    let mut deciding = semantic.deciding_model_changes(semver);
+    deciding.sort_by_key(|c| crate::rules::note_order(c));
+    deciding
+        .into_iter()
+        .map(crate::rules::reason_phrase)
+        .collect()
+}
+
 fn enumerate(list: &[String]) -> String {
     let shown = &list[..list.len().min(MAX_FINDINGS)];
     let more = list.len() - shown.len();
@@ -135,10 +156,23 @@ pub fn bump_reason(item: &ChangeItem) -> String {
         reason.push_str(&format!(" ({by})"));
     }
     let semantic = semantic_of(item);
+    let rules = semantic
+        .as_ref()
+        .map(|s| rule_findings(s, semver))
+        .unwrap_or_default();
     let findings = semantic.as_ref().map(break_findings).unwrap_or_default();
     if semver == "major" {
+        let all: Vec<String> = rules.into_iter().chain(findings).collect();
+        if !all.is_empty() {
+            reason.push_str(&format!("; {}", enumerate(&all)));
+        }
+    } else if !rules.is_empty() {
+        reason.push_str(&format!("; {}", enumerate(&rules)));
         if !findings.is_empty() {
-            reason.push_str(&format!("; {}", enumerate(&findings)));
+            reason.push_str(&format!(
+                "; review: {} may break callers",
+                enumerate(&findings)
+            ));
         }
     } else if !findings.is_empty() {
         reason.push_str(&format!(
@@ -170,12 +204,21 @@ pub fn major_findings_sentence(item: &ChangeItem, summary: &str) -> Option<Strin
         return None;
     }
     let semantic = semantic_of(item)?;
+    // Semver-rule findings decided the level: the note says which (issue #25).
+    let rules = rule_findings(&semantic, "major");
     let named = semantic.api_break_candidates().iter().all(|entry| {
         bare(entry)
             .split(" -> ")
             .all(|name| summary.contains(&format!("`{}`", name.trim())))
     });
     let findings = break_findings(&semantic);
+    if !rules.is_empty() {
+        let all: Vec<String> = rules
+            .into_iter()
+            .chain(findings.into_iter().filter(|_| !named))
+            .collect();
+        return Some(format!("Major bump: {}.", enumerate(&all)));
+    }
     (!findings.is_empty() && !named).then(|| format!("Major bump: {}.", enumerate(&findings)))
 }
 
@@ -324,5 +367,94 @@ mod tests {
             bump_reason(&item("internal", "none", &["release-mechanics"], None)),
             "No version bump: internal changes only (release mechanics)."
         );
+    }
+
+    /// The issue #24/#25 history: findings of the semver rules decide the level and are named.
+    fn ruled(model_changes: Value, rule_bump: &str) -> Value {
+        let mut semantic = semantic(
+            &["users.display_name -> users.full_name in model/app.mfl"],
+            &[],
+            &["users.nickname in model/app.mfl"],
+        );
+        semantic["model_changes"] = model_changes;
+        semantic["rule_bump"] = json!(rule_bump);
+        semantic
+    }
+
+    fn issue_24_findings() -> Value {
+        json!([
+            {"symbol": "users.full_name", "old_symbol": "users.display_name", "change": "renamed",
+             "file": "model/app.mfl", "rule": "renamed", "bump": "major"},
+            {"symbol": "users.email", "change": "type_changed", "before": "varchar(512)",
+             "after": "varchar(255)", "file": "model/app.mfl", "rule": "type_narrowed", "bump": "major"},
+            {"symbol": "users.nickname", "change": "added", "file": "model/app.mfl",
+             "rule": "added_optional", "bump": "minor"},
+        ])
+    }
+
+    #[test]
+    fn semver_rules_explain_their_level() {
+        let item = item(
+            "breaking",
+            "major",
+            &[
+                "semantic:behavioral",
+                "semantic:rule:renamed",
+                "semantic:rule:type_narrowed",
+            ],
+            Some(ruled(issue_24_findings(), "major")),
+        );
+        // The rename is decided by the rules: no "possible break" for it.
+        assert_eq!(
+            bump_reason(&item),
+            "Major bump: a breaking change (semver rules); `users.display_name` renamed to \
+             `users.full_name`; `users.email` type narrowed."
+        );
+        // The notes always give the reason of a rule-decided major bump.
+        let summary = "Renamed `users.display_name` to `users.full_name`; changed the type of \
+                       `users.email` from `varchar(512)` to `varchar(255)`; added `users.nickname`.";
+        assert_eq!(
+            major_findings_sentence(&item, summary).as_deref(),
+            Some("Major bump: `users.display_name` renamed to `users.full_name`; `users.email` type narrowed.")
+        );
+        // A conventional `!` still says what marked it; the findings follow.
+        let marked = super::tests::item(
+            "breaking",
+            "major",
+            &["conventional:feat", "semantic:rule:renamed"],
+            Some(ruled(issue_24_findings(), "major")),
+        );
+        assert!(bump_reason(&marked).starts_with(
+            "Major bump: a breaking change (marked by its commit or PR); `users.display_name` renamed"
+        ));
+    }
+
+    #[test]
+    fn minor_rule_findings_are_named() {
+        let findings = json!([
+            {"symbol": "users.nickname", "change": "added", "file": "model/app.mfl",
+             "rule": "added_optional", "bump": "minor"},
+            {"symbol": "users.bio", "change": "type_changed", "before": "varchar(80)",
+             "after": "text", "file": "model/app.mfl", "rule": "type_widened", "bump": "minor"},
+        ]);
+        let mut semantic = semantic(&[], &[], &[]);
+        semantic["model_changes"] = findings;
+        semantic["rule_bump"] = json!("minor");
+        let item = item(
+            "changed",
+            "minor",
+            &[
+                "semantic:behavioral",
+                "semantic:rule:added_optional",
+                "semantic:rule:type_widened",
+            ],
+            Some(semantic),
+        );
+        assert_eq!(
+            bump_reason(&item),
+            "Minor bump: a behaviour change (semver rules); `users.bio` type widened; optional \
+             `users.nickname` added."
+        );
+        assert_eq!(major_findings_sentence(&item, ""), None);
     }
 }

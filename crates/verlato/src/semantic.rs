@@ -4,7 +4,8 @@
 //!
 //! Only structural metadata and definition names are kept. Source bodies, literal values and
 //! the engine's raw change descriptions are never stored, so digests are safe to show in the
-//! editor and to place in model prompts.
+//! editor and to place in model prompts. The one exception is a field's type (`varchar(255)`),
+//! kept bounded in `model_changes` for languages with a semver ruleset (`crate::rules`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use crate::vocab::is_test_path;
 
 pub const DIFF_ENGINE_CHOICES: &[&str] = &["intentumdiff", "git"];
 pub const DEFAULT_DIFF_ENGINE: &str = "intentumdiff";
-pub const SEMANTIC_DIGEST_VERSION: &str = "v5";
+pub const SEMANTIC_DIGEST_VERSION: &str = "v6";
 pub const DEFAULT_SEMANTIC_CACHE_PATH: &str = ".verlato_semantic_cache.json";
 pub const GROUP_KINDS: &[&str] = &[
     "MEANINGFUL_CHANGE",
@@ -29,6 +30,8 @@ pub const GROUP_KINDS: &[&str] = &[
 ];
 const MAX_SYMBOLS_PER_FILE: usize = 24;
 const MAX_EVIDENCE_SYMBOLS: usize = 12;
+/// The most semver-rule findings an evidence block keeps.
+const MAX_MODEL_CHANGES: usize = 24;
 pub const MAX_CROSS_FILE: usize = 12;
 pub const MAX_REASON_CHARS: usize = 240;
 
@@ -79,6 +82,30 @@ pub struct SymbolChange {
     pub visibility: String,
 }
 
+/// A semver-rule finding for a declarative file (`crate::rules`, issue #24): a definition that
+/// was renamed, removed, added, changed type or became required, and the release level its
+/// language's ruleset gives that.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ModelChange {
+    /// The qualified definition (`users.email`, `aws_instance.web`), its new name if renamed.
+    pub symbol: String,
+    /// `renamed`, `removed`, `added`, `type_changed` or `made_required`.
+    pub change: String,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_symbol: Option<String>,
+    /// The type before and after a type change (bounded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// The rule that fired: `removed`, `renamed`, `added_required`, `made_required`,
+    /// `type_narrowed`, `type_changed`, `type_widened`, `added_optional` or `added`.
+    pub rule: String,
+    /// The release level the ruleset gives the rule: `major`, `minor`, `patch` or `none`.
+    pub bump: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileSemantics {
     pub path: String,
@@ -109,6 +136,9 @@ pub struct FileSemantics {
     /// patches); same shape as the Python `semantic_diff_entries`.
     #[serde(default)]
     pub changes: Vec<Value>,
+    /// Findings of the file language's semver ruleset (`crate::rules`). Since digest `v6`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_changes: Vec<ModelChange>,
 }
 
 fn modified() -> String {
@@ -479,6 +509,7 @@ pub fn digest_file_diff(
             .map(|e| truncate_chars(e.as_str().unwrap_or(&e.to_string()), MAX_REASON_CHARS))
             .collect(),
         changes: semantic_changes,
+        model_changes: Vec::new(),
     }
 }
 
@@ -514,7 +545,7 @@ const MAX_SEMANTIC_DETAIL_CHARS: usize = 160;
 const MAX_SEMANTIC_SNIPPET_CHARS: usize = 120;
 
 /// Lines of a source file, split like Python's `bytes.splitlines` (`\n`, `\r\n`, `\r`).
-fn source_lines(content: &str) -> Vec<&[u8]> {
+pub(crate) fn source_lines(content: &str) -> Vec<&[u8]> {
     let bytes = content.as_bytes();
     let mut lines = Vec::new();
     let mut start = 0;
@@ -548,7 +579,11 @@ fn node_source(node: Option<&Value>, lines: &[&[u8]]) -> Option<String> {
     node_text(node, lines, Some(MAX_SEMANTIC_SNIPPET_CHARS))
 }
 
-fn node_text(node: Option<&Value>, lines: &[&[u8]], limit: Option<usize>) -> Option<String> {
+pub(crate) fn node_text(
+    node: Option<&Value>,
+    lines: &[&[u8]],
+    limit: Option<usize>,
+) -> Option<String> {
     let position = node?.get("position")?;
     let field = |key: &str| {
         position
@@ -923,16 +958,24 @@ pub struct SemanticEvidence {
     /// and non-exported symbols, document headings, data keys): never possible API breaks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub non_api_symbols: Vec<String>,
+    /// Semver-rule findings for declarative files (issue #24), highest level first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_changes: Vec<ModelChange>,
+    /// The highest release level any finding implies (`major`, `minor`, `patch`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_bump: Option<String>,
 }
 
 impl SemanticEvidence {
-    /// Public-looking symbols removed, renamed or re-signatured outside tests.
+    /// Public-looking symbols removed, renamed or re-signatured outside tests. A file with
+    /// semver-rule findings is left out: its ruleset has decided what those changes mean.
     pub fn api_break_candidates(&self) -> Vec<String> {
         self.removed_symbols
             .iter()
             .chain(&self.renamed_symbols)
             .chain(&self.signature_changes)
             .filter(|entry| !self.non_api_symbols.contains(entry))
+            .filter(|entry| !self.ruled(entry))
             .filter(|entry| {
                 let (symbol, path) = entry.split_once(" in ").unwrap_or((entry.as_str(), ""));
                 let bare = symbol
@@ -948,6 +991,20 @@ impl SemanticEvidence {
                     && !(!path.is_empty() && is_test_path(path))
             })
             .cloned()
+            .collect()
+    }
+
+    /// Whether an evidence entry (`name in path`) is in a file with semver-rule findings.
+    pub fn ruled(&self, entry: &str) -> bool {
+        let path = entry.rsplit_once(" in ").map_or("", |(_, path)| path);
+        !path.is_empty() && self.model_changes.iter().any(|c| c.file == path)
+    }
+
+    /// The semver-rule findings that set the given release level.
+    pub fn deciding_model_changes(&self, level: &str) -> Vec<&ModelChange> {
+        self.model_changes
+            .iter()
+            .filter(|c| c.bump == level)
             .collect()
     }
 }
@@ -989,6 +1046,7 @@ pub fn build_semantic_evidence<'a>(
     let mut file_meaningful: HashMap<String, u64> = HashMap::new();
     let mut file_structural: HashMap<String, u64> = HashMap::new();
     let mut file_style: HashMap<String, bool> = HashMap::new();
+    let mut model_changes: Vec<ModelChange> = Vec::new();
 
     for digest in &digests {
         let short: String = digest.sha.chars().take(12).collect();
@@ -1051,6 +1109,11 @@ pub fn build_semantic_evidence<'a>(
                         push_unique(&mut signature_files, &file.path);
                     }
                     _ => {}
+                }
+            }
+            for change in &file.model_changes {
+                if !model_changes.contains(change) {
+                    model_changes.push(change.clone());
                 }
             }
             for kind in &file.refactorings {
@@ -1145,6 +1208,32 @@ pub fn build_semantic_evidence<'a>(
         v.truncate(MAX_EVIDENCE_SYMBOLS);
         v
     };
+    // A definition added and removed again within the range never reached a release.
+    let churned: Vec<(String, String)> = model_changes
+        .iter()
+        .filter(|c| c.change == "removed")
+        .filter(|r| {
+            model_changes
+                .iter()
+                .any(|a| a.change == "added" && a.symbol == r.symbol && a.file == r.file)
+        })
+        .map(|c| (c.symbol.clone(), c.file.clone()))
+        .collect();
+    model_changes.retain(|c| {
+        !(matches!(c.change.as_str(), "added" | "removed")
+            && churned.contains(&(c.symbol.clone(), c.file.clone())))
+    });
+    // Highest level first; a stable order within a level.
+    model_changes.sort_by(|a, b| {
+        crate::rules::level_rank(&b.bump)
+            .cmp(&crate::rules::level_rank(&a.bump))
+            .then_with(|| a.cmp(b))
+    });
+    model_changes.truncate(MAX_MODEL_CHANGES);
+    let rule_bump = model_changes
+        .first()
+        .map(|c| c.bump.clone())
+        .filter(|level| crate::rules::level_rank(level) > 0);
     let mut evidence = SemanticEvidence {
         engine: "intentumdiff".into(),
         engine_version: digests
@@ -1188,6 +1277,8 @@ pub fn build_semantic_evidence<'a>(
         errors,
         notes,
         summary: String::new(),
+        model_changes,
+        rule_bump,
     };
     evidence.summary = render_semantic_summary(&evidence);
     Some(evidence)
@@ -1314,6 +1405,33 @@ pub fn render_semantic_summary(evidence: &SemanticEvidence) -> String {
             parts.push(format!("{label}: {}", symbol_list(entries)));
         }
     }
+    if !evidence.model_changes.is_empty() {
+        let findings: Vec<String> = evidence
+            .model_changes
+            .iter()
+            .take(5)
+            .map(|c| {
+                format!(
+                    "{} ({})",
+                    crate::rules::reason_phrase(c).replace('`', ""),
+                    c.bump
+                )
+            })
+            .collect();
+        let more = evidence.model_changes.len().saturating_sub(5);
+        let mut text = findings.join(", ");
+        if more > 0 {
+            text.push_str(&format!(" (+{more} more)"));
+        }
+        parts.push(format!(
+            "semver rules: {}{text}",
+            evidence
+                .rule_bump
+                .as_deref()
+                .map(|level| format!("{level}; "))
+                .unwrap_or_default()
+        ));
+    }
     if !evidence.cross_file.is_empty() {
         let moved: Vec<String> = evidence
             .cross_file
@@ -1376,7 +1494,7 @@ pub fn semantic_prompt_payload(evidence: &SemanticEvidence) -> Value {
         .collect();
     rules.sort();
     rules.dedup();
-    json!({
+    let mut value = json!({
         "engine": evidence.engine,
         "engine_version": evidence.engine_version,
         "verdict": evidence.verdict,
@@ -1392,7 +1510,12 @@ pub fn semantic_prompt_payload(evidence: &SemanticEvidence) -> Value {
         "style_only_files": evidence.style_only_files,
         "guardrail_rules": rules,
         "summary": evidence.summary,
-    })
+    });
+    if !evidence.model_changes.is_empty() {
+        value["model_changes"] = json!(evidence.model_changes);
+        value["rule_bump"] = json!(evidence.rule_bump);
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -2240,5 +2363,101 @@ mod tests {
             evidence.added_symbols,
             vec!["kernel.tenants.region in physical/kernel.mfl"]
         );
+    }
+
+    /// #24: rule findings are gathered over the range, highest level first; a definition
+    /// added and removed again within it is no finding; the evidence names the level.
+    #[test]
+    fn rule_findings_are_aggregated_over_the_range() {
+        let change = |symbol: &str, change: &str, rule: &str, bump: &str| ModelChange {
+            symbol: symbol.into(),
+            change: change.into(),
+            file: "main.tf".into(),
+            old_symbol: None,
+            before: None,
+            after: None,
+            rule: rule.into(),
+            bump: bump.into(),
+        };
+        let with = |sha: &str, changes: Vec<ModelChange>, symbols: Vec<SymbolChange>| {
+            let mut digest = CommitSemantics::new(sha, Some("p"), "x");
+            let mut tf = file("main.tf", &[("MEANINGFUL_CHANGE", 1)], false);
+            tf.language = "hcl".into();
+            tf.model_changes = changes;
+            tf.symbols = symbols;
+            digest.files.push(tf);
+            digest
+        };
+        let removed_symbol = SymbolChange {
+            name: "output.ip".into(),
+            change: "removed".into(),
+            file: "main.tf".into(),
+            node_type: "block".into(),
+            old_name: None,
+            refactoring_kind: None,
+            visibility: "addressable".into(),
+        };
+        let first = with(
+            "c1",
+            vec![
+                change("aws_s3_bucket.tmp", "added", "added", "minor"),
+                change("aws_s3_bucket.logs", "added", "added", "minor"),
+            ],
+            Vec::new(),
+        );
+        let second = with(
+            "c2",
+            vec![
+                change("aws_s3_bucket.tmp", "removed", "removed", "minor"),
+                change("output.ip", "removed", "removed", "major"),
+            ],
+            vec![removed_symbol],
+        );
+        let evidence = build_semantic_evidence([&first, &second], None).unwrap();
+        let found: Vec<(&str, &str)> = evidence
+            .model_changes
+            .iter()
+            .map(|c| (c.symbol.as_str(), c.rule.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![("output.ip", "removed"), ("aws_s3_bucket.logs", "added")]
+        );
+        assert_eq!(evidence.rule_bump.as_deref(), Some("major"));
+        // The ruleset decided the removal: it is not also a possible API break.
+        assert_eq!(evidence.removed_symbols, vec!["output.ip in main.tf"]);
+        assert!(evidence.api_break_candidates().is_empty());
+        assert!(
+            evidence.summary.contains(
+                "semver rules: major; output.ip removed (major), aws_s3_bucket.logs added (minor)"
+            ),
+            "{}",
+            evidence.summary
+        );
+        let input = semantic_prompt_payload(&evidence);
+        assert_eq!(input["rule_bump"], "major");
+        assert_eq!(input["model_changes"][0]["symbol"], "output.ip");
+
+        // No findings: no rule level, and the evidence and model input are unchanged.
+        let plain = build_semantic_evidence([&with("c3", Vec::new(), Vec::new())], None).unwrap();
+        assert!(plain.rule_bump.is_none());
+        assert!(!serde_json::to_value(&plain)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("model_changes"));
+        assert!(semantic_prompt_payload(&plain)
+            .get("model_changes")
+            .is_none());
+        // Findings at level `none` set no level.
+        let none = with(
+            "c4",
+            vec![change("var.zone", "added", "added", "none")],
+            Vec::new(),
+        );
+        assert!(build_semantic_evidence([&none], None)
+            .unwrap()
+            .rule_bump
+            .is_none());
     }
 }

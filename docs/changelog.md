@@ -24,8 +24,21 @@ release notes Verlato drafted for itself while it was developed.
 - A release-note fragment can be written as a changelog section with no front matter: a heading that
   names the section (`### Fixed`), then one entry per list item. Each entry is a standalone item in that
   section. Before, such a file became one entry whose text began with the heading (#62).
-
-## Unreleased
+- Schemas, data models and infrastructure follow per-language semver rulesets (`semver_rules`): a
+  removed or renamed definition, a required field added or made required, or a narrowed or changed
+  type is a major change; a widened type, an optional field or a new top-level definition is minor.
+  Both revisions of the file are parsed and its definitions compared by qualified name
+  (`users.email`, `aws_instance.web`). The findings (`model_changes`) and the level they imply
+  (`rule_bump`) are in the semantic evidence, and the item's SemVer is raised to at least that
+  level, whatever the commit message or a model says. The `declarative` preset applies to `hcl`,
+  `proto` and `graphql` by default, and a third-party model language is opted in by its plugin id.
+  Levels, node types, type attributes, requiredness and type families are configurable, and
+  `VERLATO_SEMVER_RULES=off` turns the rules off (#24).
+- Release notes name each semver-rule finding with its change, type changes included ("changed the
+  type of `users.email` from `varchar(512)` to `varchar(255)`"), and a rule-decided major item is
+  followed by the reason ("Major bump: `users.display_name` renamed to `users.full_name`;
+  `users.email` type narrowed."), which its `bump_reason` also gives. A decided break is no longer
+  hedged as a possible one (#25).
 
 ### Changed
 - Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs

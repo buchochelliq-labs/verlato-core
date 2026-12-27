@@ -81,6 +81,9 @@ pub struct Engine {
     options: EngineOptions,
     /// The parser bundle's fingerprint, part of every cache key (computed on first use).
     bundle: std::sync::OnceLock<String>,
+    /// Per-language semver rulesets (`semver_rules`, issue #24), applied to every reviewed
+    /// file whose language has one.
+    rules: crate::rules::SemverRules,
 }
 
 /// Engine settings beyond the cache and parallelism (`verlato.json`, overridden by environment).
@@ -188,7 +191,14 @@ impl Engine {
             parallelism: resolve_parallelism(parallelism),
             options,
             bundle: std::sync::OnceLock::new(),
+            rules: crate::rules::SemverRules::off(),
         })
+    }
+
+    /// Apply these semver rulesets to the files the engine reviews.
+    pub fn with_rules(mut self, rules: crate::rules::SemverRules) -> Self {
+        self.rules = rules;
+        self
     }
 
     /// Digests depend on everything that changes what is reviewed: the engine build, the parser
@@ -204,6 +214,10 @@ impl Engine {
         }
         if let Some(nodes) = self.options.max_nodes {
             scope.push_str(&format!("+n{nodes}"));
+        }
+        // Rule findings are stored in the digests: changed rules must re-review.
+        if self.rules.any() {
+            scope.push_str(&format!("+r{}", self.rules.fingerprint()));
         }
         format!(
             "{}..{sha}@{}{scope}",
@@ -291,7 +305,7 @@ impl Engine {
         let options = self.review_options();
 
         enum Outcome {
-            Reviewed(crate::semantic::FileSemantics),
+            Reviewed(Box<crate::semantic::FileSemantics>),
             Unreviewed(UnreviewedFile),
             Skipped,
         }
@@ -364,13 +378,17 @@ impl Engine {
                         })
                     }
                     Ok(Ok(review)) => match serde_json::to_value(&review) {
-                        Ok(value) => Outcome::Reviewed(digest_file_diff(
-                            &value,
-                            filename,
-                            &change.old_path,
-                            Some(lifecycle),
-                            Some((old, new)),
-                        )),
+                        Ok(value) => {
+                            let mut file = digest_file_diff(
+                                &value,
+                                filename,
+                                &change.old_path,
+                                Some(lifecycle),
+                                Some((old, new)),
+                            );
+                            self.apply_rules(&mut file, change, old, new);
+                            Outcome::Reviewed(Box::new(file))
+                        }
                         Err(error) => Outcome::Unreviewed(UnreviewedFile {
                             path: filename.clone(),
                             kind: "pipeline_error".into(),
@@ -394,7 +412,7 @@ impl Engine {
         let mut unreviewed = Vec::new();
         for outcome in outcomes {
             match outcome {
-                Outcome::Reviewed(file) => files.push(file),
+                Outcome::Reviewed(file) => files.push(*file),
                 Outcome::Unreviewed(file) => unreviewed.push(file),
                 Outcome::Skipped => {}
             }
@@ -408,6 +426,50 @@ impl Engine {
             self.attach_cross_file(&changes, &sources, &mut review);
         }
         Ok(review)
+    }
+
+    /// Apply the file language's semver ruleset, comparing the definitions of both revisions
+    /// as the bundle's parser reads them. A revision that cannot be parsed leaves the engine's
+    /// symbols to go on.
+    #[cfg(feature = "intentumdiff")]
+    fn apply_rules(
+        &self,
+        file: &mut crate::semantic::FileSemantics,
+        change: &RawChange,
+        old: &str,
+        new: &str,
+    ) {
+        let Some(ruleset) = self.rules.for_language(&file.language) else {
+            return;
+        };
+        let config = serde_json::to_string(&self.review_options()).unwrap_or_else(|_| "{}".into());
+        let wasm_dir = self.wasm_dir.to_string_lossy().into_owned();
+        // A missing side (an added or deleted file) is the empty tree of the language.
+        let parse = |path: &str, content: &str| -> Option<serde_json::Value> {
+            let parsed = std::panic::catch_unwind(|| {
+                intentumdiff_rust_core::parse_to_tree(path, content, &config, &wasm_dir)
+            })
+            .ok()?
+            .ok()?;
+            let mut parsed: serde_json::Value = serde_json::from_str(&parsed).ok()?;
+            Some(parsed["tree"].take()).filter(|t| t.is_object())
+        };
+        let path = file.path.clone();
+        let old_path = if change.old_path.is_empty() {
+            path.clone()
+        } else {
+            change.old_path.clone()
+        };
+        let old_content = if change.status == 'A' { "" } else { old };
+        let new_content = if change.status == 'D' { "" } else { new };
+        match (parse(&old_path, old_content), parse(&path, new_content)) {
+            (Some(old_tree), Some(new_tree)) => crate::rules::apply(
+                ruleset,
+                file,
+                Some((&old_tree, old_content, &new_tree, new_content)),
+            ),
+            _ => crate::rules::apply(ruleset, file, None),
+        }
     }
 
     #[cfg(feature = "intentumdiff")]
@@ -709,7 +771,39 @@ mod bundle_tests {
             parallelism: 1,
             options: EngineOptions::default(),
             bundle: std::sync::OnceLock::new(),
+            rules: crate::rules::SemverRules::off(),
         }
+    }
+
+    /// #24: rule findings are stored in the digests, so the rules in effect are part of the
+    /// cache key; without rules the key is unchanged.
+    #[test]
+    fn semver_rules_are_part_of_the_cache_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache.json");
+        let off = engine(dir.path(), &cache);
+        let plain = off.cache_key(Some("p"), "s");
+        assert!(!plain.contains("+r"), "{plain}");
+
+        let defaults = engine(dir.path(), &cache).with_rules(crate::rules::SemverRules::default());
+        let with_defaults = defaults.cache_key(Some("p"), "s");
+        assert!(with_defaults.starts_with(&plain), "{with_defaults}");
+        assert!(with_defaults.contains("+r"), "{with_defaults}");
+        assert_eq!(
+            engine(dir.path(), &cache)
+                .with_rules(crate::rules::SemverRules::default())
+                .cache_key(Some("p"), "s"),
+            with_defaults
+        );
+
+        let edited = crate::rules::SemverRules::from_raw(Some(&serde_json::json!({
+            "hcl": {"bumps": {"type_widened": "patch"}}
+        })))
+        .unwrap();
+        let with_edited = engine(dir.path(), &cache)
+            .with_rules(edited)
+            .cache_key(Some("p"), "s");
+        assert_ne!(with_edited, with_defaults);
     }
 
     #[test]

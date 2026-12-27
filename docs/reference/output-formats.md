@@ -49,14 +49,14 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
 | `confidence` | 0 to 1 |
 | `pr_number`, `commit_shas`, `base_ref`, `head_ref` | provenance |
 | `files` | changed paths |
-| `commit_signals` | signals behind the classification, such as `conventional:fix`, `semantic:additive`, `semantic:api-break-candidate`, `diff-fallback` |
+| `commit_signals` | signals behind the classification, such as `conventional:fix`, `semantic:additive`, `semantic:api-break-candidate`, `semantic:rule:type_narrowed` (a [semver rule](configuration.md#semver_rules) that fired), `diff-fallback` |
 | `derived_conventional_commits` | Conventional Commit metadata inferred for the item's commits |
 | `grouping_reason` | why these commits form one changeset |
 | `status`, `hidden` | the [review status](../guide/concepts.md#review-status) |
 | `reviewed_by`, `reviewed_at`, `edited_summary` | the reviewer's decision |
 | `summary_provenance` | for applied suggestions: provider, model, prompt hash, tone, style, response metadata and time |
 | `diff_engine` | `intentumdiff` or `git` |
-| `bump_reason` | why the item bumps the version as much as it does: its kind, what decided it, and the findings that can break callers, e.g. `Major bump: a breaking change (marked by its commit or PR); `users.display_name` renamed to `users.full_name`.` or `Patch bump: a behaviour change; review: `aws_instance.web` renamed to `aws_instance.app` may break callers.` (`changelog.bump_reasons`) |
+| `bump_reason` | why the item bumps the version as much as it does: its kind, what decided it, the [semver-rule](configuration.md#semver_rules) findings that set the level and the findings that can break callers, e.g. `Major bump: a breaking change (semver rules); `users.display_name` renamed to `users.full_name`; `users.email` type narrowed.`, `Major bump: a breaking change (marked by its commit or PR); `users.display_name` renamed to `users.full_name`.` or `Patch bump: a behaviour change; review: `aws_instance.web` renamed to `aws_instance.app` may break callers.` (`changelog.bump_reasons`) |
 | `fragments` | the release-note fragments that wrote or extended the item (only when there are any) |
 | `semantic` | the IntentumDiff review (below), or `null` with the `git` engine |
 
@@ -92,6 +92,28 @@ release-note fragments it used in `fragments`. Neither key appears otherwise.
 
 `verdict` is one of `behavioral`, `additive`, `refactor-only`, `style-only` and `unreviewed`
 (see [Semantic evidence](../technical/semantic-evidence.md)).
+
+For a file whose language has a [semver ruleset](configuration.md#semver_rules), the block
+also has the ruleset's findings, highest level first, and the highest level they imply:
+
+```json
+{
+  "model_changes": [
+    {"symbol": "users.full_name", "old_symbol": "users.display_name", "change": "renamed",
+     "file": "schema.hcl", "rule": "renamed", "bump": "major"},
+    {"symbol": "users.email", "change": "type_changed", "before": "varchar(512)",
+     "after": "varchar(255)", "file": "schema.hcl", "rule": "type_narrowed", "bump": "major"},
+    {"symbol": "users.nickname", "change": "added", "file": "schema.hcl",
+     "rule": "added_optional", "bump": "minor"}
+  ],
+  "rule_bump": "major"
+}
+```
+
+`change` is `renamed`, `removed`, `added`, `type_changed` or `made_required`; `rule` is the
+rule that fired and `bump` the level the ruleset gives it. `before` and `after` are the types of
+a type change, and `old_symbol` the old name of a renamed definition. Both keys are left out
+when there are no findings.
 
 ### Draft stats
 
