@@ -18,6 +18,17 @@ review are routed to **needs-review**.
 
 ![Drafting, reviewing and writing release notes in the Release Notes view](media/workflow.gif)
 
+## What's new in 0.2.3
+
+- **Release-note fragments:** **Verlato: Add a Release-Note Fragment...** (or a change's menu)
+  walks you through the section and text and writes the fragment for you. Fragments show in the
+  draft, labelled **Fragment** or **From a fragment**, can be opened or deleted there, and are
+  used up when you write the changelog.
+- **Schemas and data models decide the version:** in Terraform, protobuf and GraphQL files, a
+  removed, renamed or newly required field, or a narrowed type, is a major change, and the notes
+  say exactly what changed ("changed the type of `users.email` from `varchar(512)` to
+  `varchar(255)`"). Other languages can be added with `semver_rules` in `verlato.json`.
+
 ## What's new in 0.2.2
 
 - **First releases:** in a repository with no tags yet, **Since** offers **Start of history**,
@@ -74,7 +85,7 @@ for more before-and-after examples.
 - Verlato's own colours by default; set `verlato.appearance` to `editor` to follow your VS Code
   theme, light or dark.
 
-> **Pre-Release.** Verlato 0.2.2 is a pre-release (it runs Verlato 0.2.0-beta.3). Choose
+> **Pre-Release.** Verlato 0.2.3 is a pre-release (it runs Verlato 0.2.0-beta.4). Choose
 > *Install Pre-Release Version* on this page.
 
 ## Requirements
