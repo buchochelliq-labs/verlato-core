@@ -1,0 +1,92 @@
+name: start release
+
+# Starts a release from GitHub instead of from a maintainer's machine: Actions → start release →
+# Run workflow, on `main`. It runs rab's `release.py tag` on the latest `main`, exactly as a
+# maintainer would locally: it checks what each registry already has, pushes the record tags
+# and the `release-<version>` tag, and waits for the release run that tag starts.
+#
+# A dry run (the default) only reports what would be tagged; it needs no secrets.
+#
+# A real run pushes the tags with a GitHub App's token, because a tag pushed with the workflow's
+# own GITHUB_TOKEN starts no other workflow, so `release.yml` would never run. The App's
+# credentials live in the `release` environment (TAG_APP_CLIENT_ID, TAG_APP_PRIVATE_KEY);
+# add required reviewers there to approve each start. See docs/technical/releasing.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report what would be tagged
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: start-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Dry run
+    if: inputs.dry_run && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: What would be tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/rab/scripts/release.py tag --dry-run
+
+  tag:
+    name: Tag and wait for the release
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - name: Mint a token that can push tags
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.TAG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAG_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-actions: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tag the release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898583+github-actions[bot]@users.noreply.github.com"
+          echo "Started by $ACTOR"
+          python3 .github/rab/scripts/release.py tag --timeout 13800
+
+  wrong-branch:
+    name: Refuse a run off main
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Start a release from main (it was dispatched on $GITHUB_REF)."
+          exit 1

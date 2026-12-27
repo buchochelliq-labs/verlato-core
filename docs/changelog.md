@@ -25,6 +25,13 @@ release notes Verlato drafted for itself while it was developed.
   names the section (`### Fixed`), then one entry per list item. Each entry is a standalone item in that
   section. Before, such a file became one entry whose text began with the heading (#62).
 
+## Unreleased
+
+### Changed
+- Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs
+  rab's `release.py tag` on `main`, a dry run by default, and pushes the tags with a GitHub App's token so the
+  release workflow starts. Starting from a machine with `release.py tag` still works.
+
 ## 0.2.0-beta.3 (2026-12-23)
 
 The third pre-release: PyPI `verlato-core` 0.2.0b3 (`pip install --pre verlato-core`), GitHub Releases
