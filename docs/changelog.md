@@ -3,7 +3,11 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
-## Unreleased
+## 0.2.0-beta.4 (2026-12-27)
+
+The fourth pre-release: PyPI `verlato-core` 0.2.0b4 (`pip install --pre verlato-core`), GitHub Releases
+`v0.2.0-beta.4`, and the VS Code extension 0.2.3 as a Pre-Release on the Visual Studio Marketplace and Open
+VSX (it downloads the 0.2.0-beta.4 runtime).
 
 ### Added
 - `verlato handoff` prints a release handoff note for a range (`--base`/`--head`) or a pull request
@@ -40,10 +44,6 @@ release notes Verlato drafted for itself while it was developed.
   `users.email` type narrowed."), which its `bump_reason` also gives. A decided break is no longer
   hedged as a possible one (#25).
 
-### Changed
-- Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs
-  rab's `release.py tag` on `main`, a dry run by default, and pushes the tags with a GitHub App's token so the
-  release workflow starts. Starting from a machine with `release.py tag` still works.
 - VS Code: release-note fragments in the extension. **Add a Release-Note Fragment...** (command palette,
   the Release Notes view's title menu and its **More** menu, or a change's menu) asks what the fragment is
   for (a new entry, or a change in the draft, replacing or adding to its line), which section, and the
@@ -52,6 +52,11 @@ release notes Verlato drafted for itself while it was developed.
   can be opened or deleted from the change's menu. The write bar says how many fragments a changelog
   write will use, and after writing the view says whether they were deleted, archived or kept
   (`changelog.fragments.on_apply`), as with `verlato draft apply`.
+
+### Changed
+- Releases can be started from GitHub: the *start release* workflow (Actions → start release) runs
+  rab's `release.py tag` on `main`, a dry run by default, and pushes the tags with a GitHub App's token so the
+  release workflow starts. Starting from a machine with `release.py tag` still works.
 
 ## 0.2.0-beta.3 (2026-12-23)
 
