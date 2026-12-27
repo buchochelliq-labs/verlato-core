@@ -29,7 +29,9 @@ This page is generated from the `--help` output of the `verlato` executable by
 
 The [CLI walkthrough](../guide/cli.md) explains what the commands are for and how they fit
 together. Options that every range command shares (`--base`, `--head`, `--from-latest-tag`,
-`--from-latest-published`) are described in [Concepts](../guide/concepts.md#ranges).
+`--from-latest-published`) are described in [Concepts](../guide/concepts.md#ranges), and
+`--revisions`, `--revision-dirs` and `--read-cmd` in
+[Release notes without git](../guide/history.md).
 
 `verlato-mcp` (from the Python package) is the same as `verlato serve`.
 """

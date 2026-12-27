@@ -7,7 +7,9 @@ This page is generated from the `--help` output of the `verlato` executable by
 
 The [CLI walkthrough](../guide/cli.md) explains what the commands are for and how they fit
 together. Options that every range command shares (`--base`, `--head`, `--from-latest-tag`,
-`--from-latest-published`) are described in [Concepts](../guide/concepts.md#ranges).
+`--from-latest-published`) are described in [Concepts](../guide/concepts.md#ranges), and
+`--revisions`, `--revision-dirs` and `--read-cmd` in
+[Release notes without git](../guide/history.md).
 
 `verlato-mcp` (from the Python package) is the same as `verlato serve`.
 
@@ -63,6 +65,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -99,6 +107,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -135,6 +149,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --model-provider <MODEL_PROVIDER>
           Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER)
       --infer-commit-intents
@@ -232,6 +252,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -276,6 +302,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -318,6 +350,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --version <VERSION>
           Release heading used in the rendered notes [default: Unreleased]
       --include-confidence
@@ -364,6 +402,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --id <ID>
           The draft item ID (`ci_...`)
       --status <STATUS>
@@ -408,6 +452,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --id <ID>
           The draft item to suggest a summary for
       --all-visible
@@ -476,6 +526,12 @@ Options:
           Start at the beginning of history, for a first release: every commit up to --head, the root commit included (its files are additions)
       --or-root
           With --from-latest-tag or --from-latest-published: start at the beginning of history when there is no tag or published release yet, instead of failing
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
       --id <ID>
           The draft item ID (`ci_...`)
       --tone <TONE>
@@ -730,6 +786,12 @@ Options:
           Privacy mode for model evidence: metadata-only, local-summary-then-ai or trusted-provider-patch
       --allow-remote-patches
           Allow trusted-provider-patch evidence for remote providers
+      --revisions <FILE>
+          Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for Mercurial, plain folders or any other history. --base, --head and the tags are its revision ids and tag names
+      --revision-dirs <DIR>
+          With --revisions: each revision's files are in DIR/<revision id>/
+      --read-cmd <COMMAND>
+          With --revisions: a command that prints a file at a revision, such as 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are replaced inside their own arguments; no shell runs it
   -h, --help
           Print help
 ```
