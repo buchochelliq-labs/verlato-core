@@ -29,6 +29,10 @@ from the pipeline. Parameter names also accept camelCase (`includeConfidence`).
 A `base` of `"(root)"` starts the range at the beginning of history, for a first release (the
 CLI's `--from-root`).
 
+The range methods also take a supplied history instead of git (the CLI's `--revisions`):
+`revisions` (the revisions file), and `revision_dirs` or `read_command` (an array of arguments,
+or a command line). See [Release notes without git](../guide/history.md#the-editor-service).
+
 ### Methods
 
 | Method | Params | Result |

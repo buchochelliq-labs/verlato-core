@@ -10,6 +10,19 @@ release notes Verlato drafted for itself while it was developed.
   `prompt_tokens`, `completion_tokens` and, where the command says it, `cached_tokens`, the part of
   `prompt_tokens` that was read from or written to a cache. Codex runs with `--json` for this. A count
   that a command does not give is left out, never zero.
+- Release notes from a history that isn't git: `--revisions FILE` reads the range from a revisions
+  file (`verlato.revisions.v1`) that lists the revisions oldest first, with their id, author, date,
+  message, changed files and tags. A file's content at a revision comes from a folder per revision
+  (`--revision-dirs`, or the file's `read.dirs`; the changed files can then be left out and are
+  found by comparing the folders) or from a read command (`--read-cmd 'hg cat -r {rev} -- {path}'`),
+  which runs without a shell: the command line is split with shell quoting rules first, and `{rev}`
+  and `{path}` are replaced inside their own arguments. `--base`, `--head`, `--from-latest-tag`,
+  `--from-root` and `--or-root` work on the supplied revisions and tags, and the IntentumDiff and
+  `git` engines, grouping, classification and the SemVer bump give the same release notes as a git
+  run on the same changes. It works with `scan`, `generate`, `reconcile`, every `draft` command and
+  `commit conventional`, and the editor service takes `revisions`, `revision_dirs` and
+  `read_command` parameters; `handoff` and the MCP server still read git. The guide has Mercurial
+  and plain-folder examples (#27).
 
 ## 0.2.0-beta.4 (2026-12-27)
 

@@ -17,7 +17,7 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-use crate::git::Git;
+use crate::history::History;
 use crate::models::Commit;
 use crate::semantic::{FileSemantics, SymbolChange};
 use crate::visibility;
@@ -36,8 +36,8 @@ pub struct Profile {
 
 impl Profile {
     /// From `public_api` in the config and the manifest at `head`.
-    pub fn detect(git: &Git, head: &str, config: &Value) -> Profile {
-        let vscode_extension = read_json(git, head, MANIFEST)
+    pub fn detect(history: &History, head: &str, config: &Value) -> Profile {
+        let vscode_extension = read_json(history, head, MANIFEST)
             .is_some_and(|m| m.get("engines").and_then(|e| e.get("vscode")).is_some());
         let configured = config.get("public_api").and_then(Value::as_bool);
         Profile {
@@ -47,19 +47,20 @@ impl Profile {
     }
 }
 
-fn read_json(git: &Git, rev: &str, path: &str) -> Option<Value> {
-    let text = git.run(&["show", &format!("{rev}:{path}")]).ok()?;
+fn read_json(history: &History, rev: &str, path: &str) -> Option<Value> {
+    let text = history.read_text(rev, path)?;
     serde_json::from_str(&text).ok()
 }
 
 /// Apply `profile` to the commits' semantic digests, and record which manifest files each
 /// commit changed only mechanically (`Commit::mechanical_files`).
-pub fn apply(git: &Git, profile: Profile, commits: &mut [Commit]) {
+pub fn apply(history: &History, profile: Profile, commits: &mut [Commit]) {
     for commit in commits.iter_mut() {
         let touches = |path: &str| commit.files.iter().any(|f| f.path == path);
         let (manifest_touched, lock_touched) = (touches(MANIFEST), touches(LOCKFILE));
         let parent = commit.parent_sha.clone();
-        let read = |rev: Option<&str>, path: &str| rev.and_then(|rev| read_json(git, rev, path));
+        let read =
+            |rev: Option<&str>, path: &str| rev.and_then(|rev| read_json(history, rev, path));
         let mut mechanical = Vec::new();
         let manifests = manifest_touched.then(|| {
             (

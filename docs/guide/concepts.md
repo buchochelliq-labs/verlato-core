@@ -38,6 +38,10 @@ ancestors of the tag, and `tag..head` would list every change the tag already sh
 
 `--from-latest-tag` works the same way.
 
+A project whose history is not in git (Mercurial, plain folders or a tool's own snapshots) can
+supply it with `--revisions`; `--base`, `--head` and the tags are then its revision ids and tag
+names. See [Release notes without git](history.md).
+
 ## From commits to release notes
 
 ```text
