@@ -29,6 +29,8 @@ release notes Verlato drafted for itself while it was developed.
   `--strict-mcp-config`), because a question needs neither. Each call sends far fewer tokens, and no
   longer connects to the MCP servers you have set up. A Claude Code that is too old for these options
   gives an error that says to update it.
+- `model-kit`, the crate that calls models, has [its own repository](https://github.com/buchochelliq-labs/model-kit). Verlato uses it at a
+  pinned commit, and works as before.
 
 ## 0.2.0-beta.4 (2026-12-27)
 
