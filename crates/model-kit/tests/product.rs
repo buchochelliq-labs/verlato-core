@@ -221,3 +221,66 @@ fn the_crate_has_no_product_wording() {
         }
     }
 }
+
+/// A command-line agent that writes `stdout` and `stderr`, and ends with `code`.
+#[cfg(unix)]
+fn agent(name: &str, stdout: &str, stderr: &str, code: i32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("model-kit-{name}-{}", std::process::id()));
+    let script = format!(
+        "#!/bin/sh\ncat > /dev/null\ncat <<'END'\n{stdout}\nEND\necho '{stderr}' >&2\nexit {code}\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn command_line_agents_say_how_many_tokens_they_used() {
+    let _alone = alone();
+    let ask = |provider: &str, variable: &str, path: &std::path::Path| {
+        std::env::set_var(variable, path);
+        let provider = build_provider(&SORTER, &config(provider, String::new()), None);
+        let answer = provider.unwrap().summarize(&request());
+        std::env::remove_var(variable);
+        std::fs::remove_file(path).unwrap();
+        answer
+    };
+    let (codex, claude) = (
+        "LETTER_SORTER_CODEX_COMMAND",
+        "LETTER_SORTER_CLAUDE_COMMAND",
+    );
+
+    let events = concat!(
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"formal"}}"#,
+        "\n",
+        r#"{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":1000,"output_tokens":30}}"#
+    );
+    let answer = ask("codex-cli", codex, &agent("codex", events, "a hint", 0));
+    assert_eq!(answer.content, "formal");
+    assert_eq!(answer.metadata["prompt_tokens"], 1200);
+    assert_eq!(answer.metadata["cached_tokens"], 1000);
+    assert_eq!(answer.metadata["completion_tokens"], 30);
+
+    let failed = r#"{"type":"turn.failed","error":{"message":"no such model"}}"#;
+    let answer = ask("codex-cli", codex, &agent("failed", failed, "a hint", 1));
+    assert!(answer.failed());
+    assert_eq!(
+        answer.content,
+        "[codex-cli-error] command failed (1): no such model"
+    );
+
+    let result = r#"{"result":"formal","usage":{"input_tokens":2,"cache_read_input_tokens":600,"output_tokens":4}}"#;
+    let answer = ask("claude-code", claude, &agent("claude", result, "", 0));
+    assert_eq!(answer.content, "formal");
+    assert_eq!(answer.metadata["prompt_tokens"], 602);
+    assert_eq!(answer.metadata["cached_tokens"], 600);
+
+    let answer = ask(
+        "claude-code",
+        claude,
+        &agent("silent", r#"{"result":"formal"}"#, "", 0),
+    );
+    assert_eq!(answer.metadata.get("prompt_tokens"), None);
+}

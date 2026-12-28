@@ -3,6 +3,14 @@
 Notable changes to Verlato, newest first. The repository's own `CHANGELOG.md` also holds the
 release notes Verlato drafted for itself while it was developed.
 
+## Unreleased
+
+### Added
+- The `codex-cli` and `claude-code` providers record how many tokens each call used:
+  `prompt_tokens`, `completion_tokens` and, where the command says it, `cached_tokens`, the part of
+  `prompt_tokens` that was read from or written to a cache. Codex runs with `--json` for this. A count
+  that a command does not give is left out, never zero.
+
 ## 0.2.0-beta.4 (2026-12-27)
 
 The fourth pre-release: PyPI `verlato-core` 0.2.0b4 (`pip install --pre verlato-core`), GitHub Releases
