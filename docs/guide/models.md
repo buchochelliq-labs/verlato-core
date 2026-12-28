@@ -89,7 +89,9 @@ the token of the logged-in GitHub CLI (`gh auth token`). Model: `VERLATO_GITHUB_
 `codex-cli` and `claude-code` run the locally installed, logged-in `codex` or `claude`
 command, so you can use a ChatGPT or Claude plan instead of an API key. Override the command,
 model and timeout (default 120 s) with `VERLATO_CODEX_COMMAND` / `VERLATO_CODEX_MODEL` /
-`VERLATO_CODEX_TIMEOUT_SECONDS` and the `VERLATO_CLAUDE_*` equivalents.
+`VERLATO_CODEX_TIMEOUT_SECONDS` and the `VERLATO_CLAUDE_*` equivalents. Claude Code runs with no
+tools and without your MCP servers, so it needs a version that has `--tools` and
+`--strict-mcp-config`.
 
 ### Plugins
 
