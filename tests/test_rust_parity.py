@@ -792,6 +792,11 @@ def test_cli_agent_provider_scan_matches(tmp_path: Path, agent: str):
         # Newer than the recordings: Codex says how many tokens it used only with --json.
         for call in rust_calls:
             call["argv"].remove("--json")
+    else:
+        # Newer than the recordings too: a question to Claude Code needs no tools and no MCP servers.
+        for call in rust_calls:
+            assert call["argv"][:3] == ["--tools", "", "--strict-mcp-config"]
+            del call["argv"][:3]
     assert rust_calls == _read_log(logs["py"])
     assert any(f"provider-summary:{agent}:default" in item["evidence"]["commit_signals"] for item in rust_out)
 

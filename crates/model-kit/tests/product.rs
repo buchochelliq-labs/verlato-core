@@ -222,6 +222,17 @@ fn the_crate_has_no_product_wording() {
     }
 }
 
+/// Asks a command-line agent, and removes it.
+#[cfg(unix)]
+fn ask(provider: &str, variable: &str, path: &std::path::Path) -> ProviderResponse {
+    std::env::set_var(variable, path);
+    let provider = build_provider(&SORTER, &config(provider, String::new()), None);
+    let answer = provider.unwrap().summarize(&request());
+    std::env::remove_var(variable);
+    std::fs::remove_file(path).unwrap();
+    answer
+}
+
 /// A command-line agent that writes `stdout` and `stderr`, and ends with `code`.
 #[cfg(unix)]
 fn agent(name: &str, stdout: &str, stderr: &str, code: i32) -> std::path::PathBuf {
@@ -239,14 +250,6 @@ fn agent(name: &str, stdout: &str, stderr: &str, code: i32) -> std::path::PathBu
 #[test]
 fn command_line_agents_say_how_many_tokens_they_used() {
     let _alone = alone();
-    let ask = |provider: &str, variable: &str, path: &std::path::Path| {
-        std::env::set_var(variable, path);
-        let provider = build_provider(&SORTER, &config(provider, String::new()), None);
-        let answer = provider.unwrap().summarize(&request());
-        std::env::remove_var(variable);
-        std::fs::remove_file(path).unwrap();
-        answer
-    };
     let (codex, claude) = (
         "LETTER_SORTER_CODEX_COMMAND",
         "LETTER_SORTER_CLAUDE_COMMAND",
@@ -283,4 +286,73 @@ fn command_line_agents_say_how_many_tokens_they_used() {
         &agent("silent", r#"{"result":"formal"}"#, "", 0),
     );
     assert_eq!(answer.metadata.get("prompt_tokens"), None);
+}
+
+/// Writes each argument that it was given on a line of its own, and answers.
+#[cfg(unix)]
+fn listener(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let path = agent(name, "", "", 0);
+    let heard = path.with_extension("heard");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\" >> '{}'; done\necho '{{\"result\":\"formal\"}}'\n",
+        heard.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    (path, heard)
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_code_gets_no_tools_and_no_mcp_servers() {
+    let _alone = alone();
+    let claude = "LETTER_SORTER_CLAUDE_COMMAND";
+    let (path, heard) = listener("listener");
+    assert_eq!(ask("claude-code", claude, &path).content, "formal");
+    let said = std::fs::read_to_string(&heard).unwrap();
+    std::fs::remove_file(heard).unwrap();
+    // The empty value turns off every tool. An option has to follow it, or the prompt would be
+    // taken for the name of a tool.
+    assert!(
+        said.contains("[--tools]\n[]\n[--strict-mcp-config]\n"),
+        "{said}"
+    );
+    assert!(
+        said.contains("[plan]\n") && said.contains("\n[You are "),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_code_that_cannot_turn_off_its_tools_is_an_error() {
+    let _alone = alone();
+    let claude = "LETTER_SORTER_CLAUDE_COMMAND";
+    let refuse = |name: &str, said: &str| {
+        let count = std::env::temp_dir().join(format!("model-kit-{name}-count"));
+        let path = agent(name, "", "", 1);
+        let script = format!(
+            "#!/bin/sh\necho once >> '{}'\necho \"{said}\" >&2\nexit 1\n",
+            count.display()
+        );
+        std::fs::write(&path, script).unwrap();
+        let answer = ask("claude-code", claude, &path);
+        assert!(answer.failed());
+        // It is not tried again with the tools on.
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "once\n");
+        std::fs::remove_file(count).unwrap();
+        answer.content
+    };
+    for option in ["--tools", "--strict-mcp-config"] {
+        assert_eq!(
+            refuse("old", &format!("error: unknown option '{option}'")),
+            format!(
+                "[claude-code-error] command failed (1): error: unknown option '{option}'. \
+                 Update Claude Code: this version cannot turn off its tools and MCP servers"
+            )
+        );
+    }
+    assert_eq!(
+        refuse("signed-out", "Not logged in"),
+        "[claude-code-error] command failed (1): Not logged in"
+    );
 }

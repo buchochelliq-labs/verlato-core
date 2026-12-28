@@ -221,6 +221,13 @@ impl CliAgentProvider {
             Agent::ClaudeCode => {
                 let mut args: Vec<String> = [
                     executable.as_str(),
+                    // A question needs no tools, and describing them takes most of the tokens.
+                    // `--tools` takes all that follows it up to the next option, so the prompt
+                    // must not come straight after it.
+                    "--tools",
+                    "",
+                    // Without this it connects to every MCP server that the person has set up.
+                    "--strict-mcp-config",
                     "--print",
                     "--output-format",
                     "json",
@@ -281,9 +288,15 @@ impl CliAgentProvider {
             } else {
                 compact.chars().take(500).collect()
             };
+            let hint = match self.agent {
+                Agent::ClaudeCode if is_too_old(raw) => {
+                    ". Update Claude Code: this version cannot turn off its tools and MCP servers"
+                }
+                _ => "",
+            };
             return ProviderResponse::error(
                 format!(
-                    "[{provider}-error] command failed ({}): {compact}",
+                    "[{provider}-error] command failed ({}): {compact}{hint}",
                     output.code
                 ),
                 label,
@@ -348,6 +361,14 @@ fn temp_dir(id: &str) -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other(
         "unable to create a temporary directory",
     ))
+}
+
+/// Whether Claude Code refused an option that turns off its tools or MCP servers.
+fn is_too_old(error: &str) -> bool {
+    error.contains("unknown option")
+        && ["--tools", "--strict-mcp-config"]
+            .iter()
+            .any(|option| error.contains(option))
 }
 
 fn parse_claude_json_result(stdout: &str) -> String {

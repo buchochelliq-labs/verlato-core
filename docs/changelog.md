@@ -24,6 +24,12 @@ release notes Verlato drafted for itself while it was developed.
   `read_command` parameters; `handoff` and the MCP server still read git. The guide has Mercurial
   and plain-folder examples (#27).
 
+### Changed
+- The `claude-code` provider runs Claude Code with no tools and no MCP servers (`--tools ""` and
+  `--strict-mcp-config`), because a question needs neither. Each call sends far fewer tokens, and no
+  longer connects to the MCP servers you have set up. A Claude Code that is too old for these options
+  gives an error that says to update it.
+
 ## 0.2.0-beta.4 (2026-12-27)
 
 The fourth pre-release: PyPI `verlato-core` 0.2.0b4 (`pip install --pre verlato-core`), GitHub Releases
