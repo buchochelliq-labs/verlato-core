@@ -52,7 +52,7 @@ package are all front ends over the same library.
 
 Around the crate:
 
-- `crates/model-kit`: everything that calls a model, without any of Verlato's prompts or
+- [`model-kit`](https://github.com/buchochelliq-labs/model-kit), in its own repository: everything that calls a model, without any of Verlato's prompts or
   wording, so other products can use it. It holds the providers (Ollama, LiteLLM, GitHub
   Models, plugins, the Codex and Claude Code CLIs, fallback chains), the privacy modes, request
   audits and records, the model log, and byte-exact Python `json.dumps` output, so hashes and

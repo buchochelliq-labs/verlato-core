@@ -59,8 +59,8 @@ A complete, compiling example that registers one of each is
 
 ## Using the model layer on its own: `model-kit`
 
-Everything that talks to a model lives in its own crate,
-[`crates/model-kit`](https://github.com/buchochelliq-labs/verlato-core/tree/main/crates/model-kit),
+Everything that talks to a model lives in its own repository,
+[`model-kit`](https://github.com/buchochelliq-labs/model-kit),
 so a program that is not Verlato can use the same providers, privacy modes, request audits and
 model activity log without copying them. It has no prompts or product wording of its own
 (a test, `the_crate_has_no_product_wording`, keeps it that way): a `Product` says who is
@@ -68,7 +68,7 @@ calling and what to tell the model.
 
 ```toml
 [dependencies]
-model-kit = { git = "https://github.com/buchochelliq-labs/verlato-core", rev = "<commit>" }
+model-kit = { git = "https://github.com/buchochelliq-labs/model-kit", rev = "<commit>" }
 ```
 
 ```rust
