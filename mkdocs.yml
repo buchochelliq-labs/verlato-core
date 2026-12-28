@@ -63,6 +63,7 @@ nav:
       - The command line: guide/cli.md
       - Changelog sections and fragments: guide/changelog.md
       - Release handoff notes: guide/handoff.md
+      - Release notes without git: guide/history.md
       - The VS Code extension: guide/vscode.md
       - Models and providers: guide/models.md
       - Privacy modes: guide/privacy.md

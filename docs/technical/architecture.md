@@ -37,7 +37,7 @@ package are all front ends over the same library.
 | `pipeline.rs` | the `Context` for a repository: config, ranges, scans, drafts, reviews, apply, publish, feedback |
 | `config.rs` | `verlato.json` and its defaults |
 | `handoff.rs` | the release handoff note (`verlato handoff`): change fields from the draft, `rab.yml` or the manifests, state fields from the read-only GitHub lookup or the caller, `unknown` otherwise; never writes to the forge |
-| `git.rs`, `pulls.rs`, `grouper.rs` | collecting commits in a range, mapping commits to PRs (standard git, the GitHub REST API, or an extension's forge), naming merge-commit PRs (GitHub lookup, merge body, branch commits, branch name), and grouping commits into changesets |
+| `git.rs`, `history.rs`, `pulls.rs`, `grouper.rs` | collecting commits in a range (from git, or from a history the caller supplies with `--revisions`: a revisions file plus a folder per revision or a read command), mapping commits to PRs (standard git, the GitHub REST API, or an extension's forge), naming merge-commit PRs (GitHub lookup, merge body, branch commits, branch name), and grouping commits into changesets |
 | `engine.rs`, `semantic.rs` | the IntentumDiff engine: per-commit reviews (each file in parallel), privacy-safe digests, the per-commit cache, and group-level semantic evidence |
 | `evidence.rs`, `classifier.rs`, `vocab.rs` | compact diff evidence, deterministic classification (kind, area, audience, SemVer, confidence) and the shared vocabulary (sections, checksums, areas, Conventional Commits) |
 | `assist.rs` | model assistance: prompts and prompt budgets, the style profile |

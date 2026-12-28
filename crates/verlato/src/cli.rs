@@ -45,6 +45,47 @@ struct RangeArgs {
     or_root: bool,
 }
 
+/// A history supplied instead of git (issue #27).
+#[derive(Args, Clone, Default)]
+struct HistoryArgs {
+    /// Read the range from this revisions file (verlato.revisions.v1 JSON) instead of git: for
+    /// Mercurial, plain folders or any other history. --base, --head and the tags are its
+    /// revision ids and tag names.
+    #[arg(long, value_name = "FILE")]
+    revisions: Option<String>,
+    /// With --revisions: each revision's files are in DIR/<revision id>/.
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "revisions",
+        conflicts_with = "read_cmd"
+    )]
+    revision_dirs: Option<String>,
+    /// With --revisions: a command that prints a file at a revision, such as
+    /// 'hg cat -r {rev} -- {path}'. Split with shell quoting rules, then {rev} and {path} are
+    /// replaced inside their own arguments; no shell runs it.
+    #[arg(long, value_name = "COMMAND", requires = "revisions")]
+    read_cmd: Option<String>,
+}
+
+impl HistoryArgs {
+    fn load(&self, cwd: &std::path::Path) -> Result<Option<crate::history::SuppliedHistory>> {
+        let Some(revisions) = &self.revisions else {
+            return Ok(None);
+        };
+        let options = crate::history::HistoryOptions {
+            revisions: revisions.into(),
+            revision_dirs: self.revision_dirs.as_ref().map(Into::into),
+            read_command: self
+                .read_cmd
+                .as_deref()
+                .map(crate::history::ReadCommand::parse)
+                .transpose()?,
+        };
+        crate::history::SuppliedHistory::load(&options, cwd).map(Some)
+    }
+}
+
 #[derive(Args, Clone)]
 struct ModelArgs {
     /// Model provider for this run: stub, mock, ollama, litellm, plugin, github-copilot, codex-cli or claude-code (overrides verlato.json and VERLATO_MODEL_PROVIDER).
@@ -80,6 +121,8 @@ impl ModelArgs {
 struct DraftArgs {
     #[command(flatten)]
     range: RangeArgs,
+    #[command(flatten)]
+    history: HistoryArgs,
     /// Release heading used in the rendered notes.
     #[arg(long, default_value = "Unreleased")]
     version: String,
@@ -246,6 +289,8 @@ enum CommitCommand {
         /// Allow trusted-provider-patch evidence for remote providers.
         #[arg(long)]
         allow_remote_patches: bool,
+        #[command(flatten)]
+        history: HistoryArgs,
     },
 }
 
@@ -253,6 +298,8 @@ enum CommitCommand {
 struct ScanArgs {
     #[command(flatten)]
     range: RangeArgs,
+    #[command(flatten)]
+    history: HistoryArgs,
     #[command(flatten)]
     model: ModelArgs,
 }
@@ -284,6 +331,8 @@ enum DraftCommand {
     Review {
         #[command(flatten)]
         range: RangeArgs,
+        #[command(flatten)]
+        history: HistoryArgs,
         /// The draft item ID (`ci_...`).
         #[arg(long)]
         id: String,
@@ -305,6 +354,8 @@ enum DraftCommand {
     Suggest {
         #[command(flatten)]
         range: RangeArgs,
+        #[command(flatten)]
+        history: HistoryArgs,
         /// The draft item to suggest a summary for.
         #[arg(long)]
         id: Option<String>,
@@ -360,6 +411,8 @@ enum DraftCommand {
     Prompt {
         #[command(flatten)]
         range: RangeArgs,
+        #[command(flatten)]
+        history: HistoryArgs,
         /// The draft item ID (`ci_...`).
         #[arg(long)]
         id: String,
@@ -553,7 +606,11 @@ fn execute(cli: Cli) -> Result<i32> {
         std::env::set_var("VERLATO_DIFF_ENGINE", engine);
     }
     let cwd = std::env::current_dir()?;
-    let ctx = Context::load(&cwd)?;
+    let history = match history_args(&cli.command) {
+        Some(args) => args.load(&cwd)?,
+        None => None,
+    };
+    let ctx = Context::load(&cwd)?.with_history(history);
 
     match cli.command {
         command @ (Command::Scan(_) | Command::Generate(_) | Command::Reconcile(_)) => {
@@ -650,6 +707,7 @@ fn execute(cli: Cli) -> Result<i32> {
                 reviewer,
                 trace_suggestions,
                 model,
+                history: _,
             } => {
                 let args = crate::suggest::SuggestArgs {
                     item_id: id,
@@ -709,6 +767,7 @@ fn execute(cli: Cli) -> Result<i32> {
                 id,
                 tone,
                 model,
+                history: _,
             } => {
                 let (base, head) = ctx.resolve_range(
                     range.base.as_deref(),
@@ -737,6 +796,7 @@ fn execute(cli: Cli) -> Result<i32> {
                 summary_provenance_json,
                 reviewer,
                 model,
+                history: _,
             } => {
                 let provenance = match summary_provenance_json {
                     None => None,
@@ -855,6 +915,7 @@ fn execute(cli: Cli) -> Result<i32> {
             evidence_mode,
             privacy,
             allow_remote_patches,
+            history: _,
         }) => {
             let request = crate::pipeline::ConventionalDraftRequest {
                 model_provider,
@@ -944,6 +1005,26 @@ fn execute(cli: Cli) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// The supplied-history options of a command that reads a range.
+fn history_args(command: &Command) -> Option<&HistoryArgs> {
+    match command {
+        Command::Scan(args) | Command::Generate(args) | Command::Reconcile(args) => {
+            Some(&args.history)
+        }
+        Command::Draft(command) => Some(match command {
+            DraftCommand::Json { draft, .. }
+            | DraftCommand::Preview(draft)
+            | DraftCommand::Apply { draft, .. } => &draft.history,
+            DraftCommand::Review { history, .. }
+            | DraftCommand::Suggest { history, .. }
+            | DraftCommand::Prompt { history, .. } => history,
+        }),
+        Command::Commit(CommitCommand::Conventional { history, .. }) => Some(history),
+        // `handoff` reads git: commits, manifests, fragments and rab.yml at the head.
+        _ => None,
+    }
 }
 
 fn draft(ctx: &Context, args: &DraftArgs) -> Result<crate::drafts::DraftDocument> {

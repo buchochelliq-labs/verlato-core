@@ -9,7 +9,10 @@
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, RawChange};
+use crate::git::Git;
+#[cfg(feature = "intentumdiff")]
+use crate::git::RawChange;
+use crate::history::History;
 use crate::models::Commit;
 use crate::semantic::{
     cache_from_env, CommitSemantics, SemanticCache, UnreviewedFile, MAX_REASON_CHARS,
@@ -72,7 +75,8 @@ pub fn engine_linked() -> bool {
 }
 
 pub struct Engine {
-    git: Git,
+    /// Where revisions' changes and file contents are read from.
+    history: History,
     repo_root: PathBuf,
     #[cfg_attr(not(feature = "intentumdiff"), allow(dead_code))]
     wasm_dir: PathBuf,
@@ -184,7 +188,7 @@ impl Engine {
             .map(|p| PathBuf::from(p.trim()))
             .unwrap_or_else(|_| repo.to_path_buf());
         Ok(Engine {
-            git,
+            history: History::Git(git),
             repo_root,
             wasm_dir,
             cache: cache_from_env(cache_path),
@@ -193,6 +197,17 @@ impl Engine {
             bundle: std::sync::OnceLock::new(),
             rules: crate::rules::SemverRules::off(),
         })
+    }
+
+    /// Read revisions from `history` instead of the repository's git. A supplied history's
+    /// revision ids are not content addresses (a Mercurial local revision number or a snapshot
+    /// name can come back with other content), so its digests are not cached.
+    pub fn with_history(mut self, history: History) -> Self {
+        if !history.is_git() {
+            self.cache = None;
+        }
+        self.history = history;
+        self
     }
 
     /// Apply these semver rulesets to the files the engine reviews.
@@ -263,15 +278,7 @@ impl Engine {
         let mut digest =
             CommitSemantics::new(&commit.sha, commit.parent_sha.as_deref(), &engine_version());
         // The root commit is compared with the empty tree: every file it holds is an addition.
-        let empty_tree;
-        let parent = match commit.parent_sha.as_deref() {
-            Some(parent) => parent,
-            None => {
-                empty_tree = self.git.empty_tree();
-                empty_tree.as_str()
-            }
-        };
-        match self.review_range(parent, &commit.sha) {
+        match self.review_range(commit.parent_sha.as_deref(), &commit.sha) {
             Ok(review) => {
                 digest.files = review.files;
                 digest.unreviewed = review.unreviewed;
@@ -286,22 +293,17 @@ impl Engine {
     }
 
     #[cfg(not(feature = "intentumdiff"))]
-    fn review_range(&self, _parent: &str, _sha: &str) -> Result<RangeReview> {
+    fn review_range(&self, _parent: Option<&str>, _sha: &str) -> Result<RangeReview> {
         bail!("IntentumDiff engine not linked")
     }
 
     #[cfg(feature = "intentumdiff")]
-    fn review_range(&self, parent: &str, sha: &str) -> Result<RangeReview> {
+    fn review_range(&self, parent: Option<&str>, sha: &str) -> Result<RangeReview> {
         use intentumdiff_rust_core::api::review_sources;
         use rayon::prelude::*;
 
-        let changes: Vec<RawChange> = self.git.raw_changes(parent, sha)?;
-        let mut specs = Vec::with_capacity(changes.len() * 2);
-        for change in &changes {
-            specs.push(format!("{parent}:{}", change.old_path));
-            specs.push(format!("{sha}:{}", change.new_path));
-        }
-        let blobs = self.git.read_blobs(&specs)?;
+        let changes: Vec<RawChange> = self.history.raw_changes(parent, sha)?;
+        let blobs = self.history.read_change_sides(parent, sha, &changes)?;
         let options = self.review_options();
 
         enum Outcome {
@@ -764,7 +766,7 @@ mod bundle_tests {
 
     fn engine(wasm_dir: &Path, cache: &Path) -> Engine {
         Engine {
-            git: Git::new(Path::new(".")),
+            history: History::Git(Git::new(Path::new("."))),
             repo_root: PathBuf::from("."),
             wasm_dir: wasm_dir.to_path_buf(),
             cache: Some(SemanticCache::new(Some(cache.to_path_buf()))),

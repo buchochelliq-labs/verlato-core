@@ -231,8 +231,60 @@ fn release_request(params: &Map<String, Value>) -> Result<ReleaseRequest, Dispat
     })
 }
 
+/// A supplied history (issue #27) from a request's `revisions`, `revision_dirs` and
+/// `read_command` params (in `params.request` or `params`). `read_command` is an argument
+/// array, or a command line split with shell quoting rules.
+fn supplied_history(
+    cwd: &Path,
+    params: &Map<String, Value>,
+) -> Result<Option<crate::history::SuppliedHistory>, Dispatch> {
+    let request = params
+        .get("request")
+        .and_then(Value::as_object)
+        .filter(|r| r.contains_key("revisions"))
+        .unwrap_or(params);
+    let protocol = |message: String| Dispatch::Protocol(ProtocolError(message));
+    let text = |key: &str| -> Result<Option<String>, Dispatch> {
+        match request.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
+            Some(_) => Err(protocol(format!("{key} must be a non-empty string"))),
+        }
+    };
+    let Some(revisions) = text("revisions")? else {
+        for key in ["revision_dirs", "read_command"] {
+            if request.get(key).is_some_and(|v| !v.is_null()) {
+                return Err(protocol(format!("{key} needs revisions")));
+            }
+        }
+        return Ok(None);
+    };
+    let read_command = match request.get("read_command") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(line)) => Some(crate::history::ReadCommand::parse(line)?),
+        Some(Value::Array(items)) => Some(crate::history::ReadCommand::from_argv(
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| protocol("read_command arguments must be strings".into()))?,
+        )?),
+        Some(_) => {
+            return Err(protocol(
+                "read_command must be a string or an array of strings".into(),
+            ))
+        }
+    };
+    let options = crate::history::HistoryOptions {
+        revisions: revisions.into(),
+        revision_dirs: text("revision_dirs")?.map(Into::into),
+        read_command,
+    };
+    Ok(Some(crate::history::SuppliedHistory::load(&options, cwd)?))
+}
+
 fn dispatch(cwd: &Path, method: &str, params: &Map<String, Value>) -> Result<Value, Dispatch> {
-    let ctx = Context::load(cwd)?;
+    let ctx = Context::load(cwd)?.with_history(supplied_history(cwd, params)?);
     let to_value = |v: serde_json::Result<Value>| v.map_err(|e| Dispatch::Handler(e.into()));
     match method {
         "health" => {
