@@ -31,7 +31,7 @@ hex = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 rayon = "1.10"
 regex = "1"
-model-kit = { git = "https://github.com/buchochelliq-labs/model-kit", rev = "6aaf2963ae399030efcf048683a3e389006d681a" }
+model-kit = { git = "https://github.com/buchochelliq-labs/model-kit", rev = "650991c20c5674b3913418907233991558ac084e" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"

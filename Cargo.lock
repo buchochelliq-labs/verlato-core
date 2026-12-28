@@ -1483,7 +1483,7 @@ dependencies = [
 [[package]]
 name = "model-kit"
 version = "0.1.0"
-source = "git+https://github.com/buchochelliq-labs/model-kit?rev=6aaf2963ae399030efcf048683a3e389006d681a#6aaf2963ae399030efcf048683a3e389006d681a"
+source = "git+https://github.com/buchochelliq-labs/model-kit?rev=650991c20c5674b3913418907233991558ac084e#650991c20c5674b3913418907233991558ac084e"
 dependencies = [
  "chrono",
  "hex",

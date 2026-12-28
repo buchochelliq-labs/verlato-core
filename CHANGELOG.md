@@ -26,6 +26,13 @@
   gives an error that says to update it.
 - `model-kit`, the crate that calls models, has [its own repository](https://github.com/buchochelliq-labs/model-kit). Verlato uses it at a
   pinned commit, and works as before.
+- The `claude-code` and `codex-cli` providers send Verlato's system prompt and, for an answer in JSON, its schema, as
+  the other providers do. Before, they named a schema and did not show it. What the two commands are sent has changed,
+  so their answers may too.
+
+### Fixed
+- `VERLATO_MODEL_PROVIDER` changes only the first model provider. Before, it changed every fallback to the same
+  provider, so a fallback never helped.
 
 ## 0.2.0-beta.4 (2026-12-27)
 
