@@ -203,6 +203,8 @@ impl CliAgentProvider {
                     "read-only",
                     "--skip-git-repo-check",
                     "--ephemeral",
+                    // Its events are the only place where it says how many tokens it used.
+                    "--json",
                     "--output-last-message",
                 ]
                 .iter()
@@ -263,10 +265,15 @@ impl CliAgentProvider {
             }
         };
         if output.code != 0 {
-            let raw = if output.stderr.is_empty() {
-                &output.stdout
-            } else {
-                &output.stderr
+            // With `--json`, Codex writes the reason to stdout, and only hints to stderr.
+            let reason = match self.agent {
+                Agent::Codex => codex_error(&output.stdout),
+                Agent::ClaudeCode => None,
+            };
+            let raw = match &reason {
+                Some(reason) => reason,
+                None if output.stderr.is_empty() => &output.stdout,
+                None => &output.stderr,
             };
             let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             let compact = if compact.is_empty() {
@@ -288,16 +295,22 @@ impl CliAgentProvider {
             );
         }
         let content = match self.agent {
-            Agent::Codex => output_file.unwrap_or_else(|| output.stdout.clone()),
+            Agent::Codex => output_file
+                .or_else(|| codex_message(&output.stdout))
+                .unwrap_or_else(|| output.stdout.clone()),
             Agent::ClaudeCode => Some(parse_claude_json_result(&output.stdout))
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| output.stdout.trim().to_owned()),
         };
         let content = content.trim().to_owned();
-        let metadata = Map::from_iter([
+        let mut metadata = Map::from_iter([
             ("elapsed_ms".to_owned(), json!(elapsed_ms)),
             ("task".to_owned(), json!(task)),
         ]);
+        metadata.extend(match self.agent {
+            Agent::Codex => codex_tokens(&output.stdout),
+            Agent::ClaudeCode => claude_tokens(&output.stdout),
+        });
         if content.is_empty() {
             return ProviderResponse::error(
                 format!("[{provider}-empty] no content"),
@@ -354,6 +367,96 @@ fn parse_claude_json_result(stdout: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The token counts as metadata. `cached` is the part of `sent` that was read from or
+/// written to a cache. If the program did not give both `sent` and `received`, the counts
+/// are left out, so that nobody takes them for zero.
+fn token_metadata(
+    sent: Option<u64>,
+    cached: Option<u64>,
+    received: Option<u64>,
+) -> Map<String, Value> {
+    let (Some(sent), Some(received)) = (sent, received) else {
+        return Map::new();
+    };
+    let mut counts = Map::from_iter([
+        ("prompt_tokens".to_owned(), json!(sent)),
+        ("completion_tokens".to_owned(), json!(received)),
+    ]);
+    if let Some(cached) = cached {
+        counts.insert("cached_tokens".to_owned(), json!(cached));
+    }
+    counts
+}
+
+/// The sum of the counts that are there, or none if there is none.
+fn sum(usage: &Value, names: [&str; 2]) -> Option<u64> {
+    let counts = names.iter().filter_map(|name| usage[*name].as_u64());
+    counts.reduce(u64::saturating_add)
+}
+
+/// Claude Code counts cached tokens apart from `input_tokens`.
+fn claude_tokens(stdout: &str) -> Map<String, Value> {
+    let parsed: Value = serde_json::from_str(stdout).unwrap_or_default();
+    let usage = &parsed["usage"];
+    let cached = sum(
+        usage,
+        ["cache_read_input_tokens", "cache_creation_input_tokens"],
+    );
+    let sent = usage["input_tokens"].as_u64();
+    let sent = sent.map(|sent| sent.saturating_add(cached.unwrap_or(0)));
+    token_metadata(sent, cached, usage["output_tokens"].as_u64())
+}
+
+/// Codex counts cached tokens in `input_tokens` too.
+fn codex_tokens(stdout: &str) -> Map<String, Value> {
+    let events = codex_events(stdout);
+    let usage = events
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "turn.completed")
+        .map(|event| &event["usage"]);
+    let Some(usage) = usage else {
+        return Map::new();
+    };
+    let cached = sum(usage, ["cached_input_tokens", "cache_write_input_tokens"]);
+    token_metadata(
+        usage["input_tokens"].as_u64(),
+        cached,
+        usage["output_tokens"].as_u64(),
+    )
+}
+
+/// The events that `codex exec --json` writes, one on each line.
+fn codex_events(stdout: &str) -> Vec<Value> {
+    let events = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok());
+    events.filter(Value::is_object).collect()
+}
+
+/// Codex's last message, if it wrote no file with it.
+fn codex_message(stdout: &str) -> Option<String> {
+    let events = codex_events(stdout);
+    let mut items = events.iter().rev().map(|event| &event["item"]);
+    let message = items.find(|item| item["type"] == "agent_message")?;
+    message["text"].as_str().map(str::to_owned)
+}
+
+/// Why Codex failed. Its warnings are items, so they are not taken for the reason.
+fn codex_error(stdout: &str) -> Option<String> {
+    let events = codex_events(stdout);
+    let reason = |event: &Value| {
+        let message = match event["type"].as_str()? {
+            "turn.failed" => &event["error"]["message"],
+            "error" => &event["message"],
+            _ => return None,
+        };
+        message.as_str().map(str::to_owned)
+    };
+    let mut reasons = events.iter().rev().filter_map(reason);
+    reasons.find(|reason| !reason.trim().is_empty())
+}
+
 impl Provider for CliAgentProvider {
     fn class_name(&self) -> &'static str {
         match self.agent {
@@ -386,5 +489,52 @@ mod tests {
             "Fixes paging."
         );
         assert_eq!(parse_claude_json_result("not json"), "");
+    }
+
+    fn counts(sent: u64, cached: u64, received: u64) -> Map<String, Value> {
+        token_metadata(Some(sent), Some(cached), Some(received))
+    }
+
+    #[test]
+    fn claude_s_cached_tokens_are_added_to_what_was_sent() {
+        let said = r#"{"result": "ok", "usage": {"input_tokens": 2, "output_tokens": 4,
+            "cache_read_input_tokens": 649, "cache_creation_input_tokens": 2447}}"#;
+        assert_eq!(claude_tokens(said), counts(3098, 3096, 4));
+        let plain = r#"{"usage": {"input_tokens": 2, "output_tokens": 4}}"#;
+        assert_eq!(claude_tokens(plain), token_metadata(Some(2), None, Some(4)));
+        for unknown in [
+            "not json",
+            r#"{"result": "ok"}"#,
+            r#"{"usage": {"input_tokens": 2}}"#,
+        ] {
+            assert!(claude_tokens(unknown).is_empty(), "{unknown}");
+        }
+    }
+
+    // As `codex exec --json` 0.180.0 wrote it.
+    const EVENTS: &str = r#"{"type":"thread.started","thread_id":"t"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"A warning."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Fixes paging."}}
+{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":1000,"cache_write_input_tokens":0,"output_tokens":30,"reasoning_output_tokens":10}}
+"#;
+
+    #[test]
+    fn codex_s_events_give_its_tokens_and_its_message() {
+        assert_eq!(codex_tokens(EVENTS), counts(1200, 1000, 30));
+        assert_eq!(codex_message(EVENTS).as_deref(), Some("Fixes paging."));
+        assert_eq!(codex_error(EVENTS), None);
+        for other in ["", "Fixes paging.", r#"{"type":"turn.completed"}"#] {
+            assert!(codex_tokens(other).is_empty(), "{other}");
+            assert_eq!(codex_message(other), None);
+        }
+    }
+
+    #[test]
+    fn codex_s_reason_is_read_from_its_events() {
+        let failed = r#"{"type":"item.completed","item":{"type":"error","message":"A warning."}}
+{"type":"error","message":"no such model"}
+{"type":"turn.failed","error":{"message":"no such model"}}"#;
+        assert_eq!(codex_error(failed).as_deref(), Some("no such model"));
+        assert_eq!(codex_error("error: unexpected argument"), None);
     }
 }

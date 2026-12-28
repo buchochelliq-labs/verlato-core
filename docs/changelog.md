@@ -6,6 +6,10 @@ release notes Verlato drafted for itself while it was developed.
 ## Unreleased
 
 ### Added
+- The `codex-cli` and `claude-code` providers record how many tokens each call used:
+  `prompt_tokens`, `completion_tokens` and, where the command says it, `cached_tokens`, the part of
+  `prompt_tokens` that was read from or written to a cache. Codex runs with `--json` for this. A count
+  that a command does not give is left out, never zero.
 - Release notes from a history that isn't git: `--revisions FILE` reads the range from a revisions
   file (`verlato.revisions.v1`) that lists the revisions oldest first, with their id, author, date,
   message, changed files and tags. A file's content at a revision comes from a folder per revision

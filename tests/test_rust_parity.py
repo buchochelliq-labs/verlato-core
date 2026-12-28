@@ -787,7 +787,12 @@ def test_cli_agent_provider_scan_matches(tmp_path: Path, agent: str):
         _run(_rust("scan", "--base", "v1.0.0"), rs_repo, _native_only({**env, "AGENT_LOG": str(logs["rs"])}))
     )
     assert rust_out == python_out
-    assert _read_log(logs["rs"]) == _read_log(logs["py"])
+    rust_calls = _read_log(logs["rs"])
+    if agent == "codex-cli":
+        # Newer than the recordings: Codex says how many tokens it used only with --json.
+        for call in rust_calls:
+            call["argv"].remove("--json")
+    assert rust_calls == _read_log(logs["py"])
     assert any(f"provider-summary:{agent}:default" in item["evidence"]["commit_signals"] for item in rust_out)
 
 
