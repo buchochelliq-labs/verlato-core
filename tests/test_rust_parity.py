@@ -761,8 +761,17 @@ _FAKE_AGENT = r'''#!{python}
 import json, os, sys
 argv = sys.argv[1:]
 prompt = sys.stdin.read() if "-" in argv else argv[-1]
+call = {{"argv": [a for a in argv if not a.startswith("/")]}}
+if "\n\nSystem prompt:\n" in prompt:
+    # Newer than the recordings: logged apart, so that the rest can be compared with them.
+    before, rest = prompt.split("\n\nSystem prompt:\n", 1)
+    call["system"], rest = rest.split("\n\n", 1)
+    prompt = before + "\n\n" + rest
+    if "-" not in argv:
+        call["argv"][-1] = prompt
+call["prompt"] = prompt
 with open(os.environ["AGENT_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps({{"argv": [a for a in argv if not a.startswith("/")], "prompt": prompt}}) + "\n")
+    log.write(json.dumps(call) + "\n")
 answer = "fixed/backend/external/patch" if "Task: classify" in prompt else f"Explains {{len(prompt)}} prompt characters for reviewers."
 if "--output-last-message" in argv:
     with open(argv[argv.index("--output-last-message") + 1], "w", encoding="utf-8") as out:
@@ -788,6 +797,15 @@ def test_cli_agent_provider_scan_matches(tmp_path: Path, agent: str):
     )
     assert rust_out == python_out
     rust_calls = _read_log(logs["rs"])
+    assert {"Task: classify" in call["prompt"] for call in rust_calls} == {True, False}
+    for call in rust_calls:
+        expected = (
+            "You are Verlato. Return one line: kind/area/audience/semver."
+            if "Task: classify" in call["prompt"]
+            else "You are Verlato. Write a useful release note with enough context for downstream consumers. "
+            "Use paragraphs or bullet points when they make the change clearer, but stay focused and avoid padding."
+        )
+        assert call.pop("system") == expected
     if agent == "codex-cli":
         # Newer than the recordings: Codex says how many tokens it used only with --json.
         for call in rust_calls:
